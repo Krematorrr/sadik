@@ -285,6 +285,11 @@
                   </label>
                 </div>
 
+                <p id="importStatus" role="status" aria-live="polite" class="text-xs"></p>
+                <button id="previousBackupButton" onclick="downloadPreviousBackup()" hidden class="w-full py-2 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold">
+                  Скачать предыдущую копию
+                </button>
+
                 <button onclick="openReportModal()" class="w-full py-2.5 bg-emerald-50 dark:bg-emerald-900/20 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/50 text-xs font-black rounded-xl transition">
                   📋 Сгенерировать текстовый отчет
                 </button>
@@ -591,6 +596,6 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
-  <script src="./app.js?v=8" defer></script>
+  <script src="./app.js?v=9" defer></script>
 </body>
 </html>

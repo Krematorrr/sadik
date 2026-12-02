@@ -349,16 +349,22 @@ function ensureDataIntegrity(targetState) {
   return targetState;
 }
 
+const REPLACEMENT_BACKUP_KEY = 'kg_tracker_previous_state_v1';
+let lastLocalRaw = localStorage.getItem(STORAGE_KEY);
+let hasLocalState = Boolean(lastLocalRaw || localStorage.getItem('kg_tracker_state_v5') || localStorage.getItem('kg_tracker_state_v4'));
+let syncMeta = {};
 let state = loadState();
 let cloudConfig = loadCloudConfig();
 state.simulatedToday = toISODate(new Date());
 
 function loadState() {
-  const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('kg_tracker_state_v5') || localStorage.getItem('kg_tracker_state_v4');
+  const saved = lastLocalRaw || localStorage.getItem('kg_tracker_state_v5') || localStorage.getItem('kg_tracker_state_v4');
   if (saved) {
     try {
-      const parsed = JSON.parse(saved);
-      return ensureDataIntegrity({ ...defaultState, ...parsed });
+      const { __localSync, ...parsed } = JSON.parse(saved);
+      const loaded = ensureDataIntegrity({ ...defaultState, ...parsed });
+      syncMeta = __localSync && typeof __localSync === 'object' ? __localSync : {};
+      return loaded;
     } catch (e) {}
   }
   return ensureDataIntegrity(JSON.parse(JSON.stringify(defaultState)));
@@ -369,25 +375,45 @@ function loadCloudConfig() {
   if (saved) {
     try {
       const parsed = JSON.parse(saved);
-      if (parsed.apiKey && parsed.binId) return parsed;
+      if (typeof parsed.apiKey === 'string' && typeof parsed.binId === 'string') return parsed;
     } catch (e) {}
   }
   return { ...HARDCODED_CLOUD };
 }
 
+function persistLocal(nextState, nextMeta = syncMeta) {
+  const raw = JSON.stringify({ ...nextState, __localSync: nextMeta });
+  localStorage.setItem(STORAGE_KEY, raw);
+  lastLocalRaw = raw;
+  hasLocalState = true;
+  state = nextState;
+  syncMeta = nextMeta;
+}
+
+function replaceLocal(nextState, nextMeta) {
+  // A recoverable copy is required before replacing the current data.
+  localStorage.setItem(REPLACEMENT_BACKUP_KEY, JSON.stringify(state, null, 2));
+  persistLocal(nextState, nextMeta);
+  updateRecoveryButton();
+}
+
 let cloudPushTimeout = null;
 
-async function saveState(skipCloudPush = false) {
+function saveState() {
   ensureDataIntegrity(state);
-  state.updatedAt = Date.now();
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  
-  if (!skipCloudPush && cloudConfig.apiKey && cloudConfig.binId) {
-    updateCloudBadge('☁️ Ожидание...', true);
+  try {
+    persistLocal({ ...state, updatedAt: Date.now() });
+  } catch (error) {
+    updateCloudBadge('⚠ Не сохранено', false);
+    alert('Изменения не сохранены на устройстве. Проверьте свободное место в браузере.');
+    return;
+  }
+  if (cloudConfig.apiKey && cloudConfig.binId) {
     clearTimeout(cloudPushTimeout);
-    cloudPushTimeout = setTimeout(() => {
-      pushToCloud(true);
-    }, 1500);
+    if (!syncMeta.hold) {
+      updateCloudBadge('☁️ Ожидание...', true);
+      cloudPushTimeout = setTimeout(() => pushToCloud(true), 1500);
+    }
   }
   render();
 }
@@ -486,7 +512,7 @@ function getNextTueThuDate(afterIsoStr) {
 function enrichEnglishSubscriptions() {
   const targetCount = state.english.lessonsPerSub || 8;
   return state.english.subscriptions.map((sub, sIdx) => {
-    sub.lessons.sort((a, b) => a.date.localeCompare(b.date));
+    const orderedLessons = [...sub.lessons].sort((a, b) => a.date.localeCompare(b.date));
     let activeNumber = 0;
     let attendedCount = 0;
     let paidLessonsCount = 0;
@@ -495,7 +521,7 @@ function enrichEnglishSubscriptions() {
 
     const unitPrice = Math.round((sub.price || 5600) / targetCount);
 
-    const enrichedLessons = sub.lessons.map(lesson => {
+    const enrichedLessons = orderedLessons.map(lesson => {
       const effectiveCompleted = (lesson.status === 'attended') || (lesson.status === 'planned' && lesson.date <= state.simulatedToday);
 
       if (lesson.status === 'canceled') {
@@ -510,7 +536,7 @@ function enrichEnglishSubscriptions() {
       }
     });
 
-    const startDate = activeDates.length > 0 ? activeDates[0] : (sub.lessons[0]?.date || null);
+    const startDate = activeDates.length > 0 ? activeDates[0] : (orderedLessons[0]?.date || null);
     const endDate = activeDates.length > 0 ? activeDates[activeDates.length - 1] : null;
     const remainingCount = Math.max(0, targetCount - attendedCount);
 
@@ -2033,88 +2059,287 @@ function showCloudMessage(msg, isError = false) {
 }
 
 function saveCloudConfig() {
-  cloudConfig.apiKey = document.getElementById('cloudApiKeyInput').value.trim() || HARDCODED_CLOUD.apiKey;
-  cloudConfig.binId = document.getElementById('cloudBinIdInput').value.trim() || HARDCODED_CLOUD.binId;
-  localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(cloudConfig));
-  updateCloudBadge('☁️ Активно', true);
-  showCloudMessage('✓ Настройки сохранены!');
-  if (cloudConfig.apiKey && cloudConfig.binId) pushToCloud(true);
+  const nextConfig = {
+    apiKey: document.getElementById('cloudApiKeyInput').value.trim(),
+    binId: document.getElementById('cloudBinIdInput').value.trim()
+  };
+  localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(nextConfig));
+  cloudConfig = nextConfig;
+  clearTimeout(cloudPushTimeout);
+  showCloudMessage('Настройки сохранены. Проверяем облачную копию.');
+  if (cloudConfig.apiKey && cloudConfig.binId) pullFromCloud(true);
+  else updateCloudBadge();
 }
 
-async function pushToCloud(silent = false) {
-  const apiKey = document.getElementById('cloudApiKeyInput')?.value.trim() || cloudConfig.apiKey;
-  const binId = document.getElementById('cloudBinIdInput')?.value.trim() || cloudConfig.binId;
-  if (!apiKey || !binId) return;
-  updateCloudBadge('☁️ Сохр...', true);
-  try {
-    const res = await fetch(`https://api.jsonbin.io/v3/b/${binId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'X-Master-Key': apiKey },
-      body: JSON.stringify(state)
-    });
-    if (res.ok) {
-      updateCloudBadge('☁️ Синхр.', true);
-      if (!silent) showCloudMessage('✅ Отправлено в облако!');
-    } else {
-      updateCloudBadge('☁️ Ошибка', false);
-    }
-  } catch (e) {
-    updateCloudBadge('☁️ Офлайн', false);
+function normalizeIncomingState(raw) {
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const date = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    toISODate(new Date(value + 'T12:00:00')) === value;
+  const money = n => typeof n === 'number' && Number.isFinite(n); // Keep valid legacy expenses as stored.
+  const positiveInt = n => Number.isSafeInteger(n) && n > 0;
+  const optionalBool = v => v === undefined || typeof v === 'boolean';
+  const check = (condition, name) => { if (!condition) throw new Error('Проверьте поле: ' + name); };
+  const id = (v, name) => {
+    const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+    check(positiveInt(n), name);
+    return n;
+  };
+  const unique = (list, name) => check(new Set(list.map(item => item.id)).size === list.length, name + ': повторяющийся ID');
+  check(record(raw), 'структура файла');
+  const next = structuredClone(raw);
+  delete next.__localSync;
+  check(date(next.startDate), 'дата начала сада');
+  check(Array.isArray(next.subscriptions) && next.subscriptions.length, 'периоды сада');
+  next.subscriptions.forEach((sub, i) => {
+    const name = 'период сада №' + (i + 1);
+    check(record(sub) && money(sub.price) && optionalBool(sub.isPaid), name);
+    sub.id = id(sub.id, name);
+  });
+  unique(next.subscriptions, 'периоды сада');
+  check(next.daysPerSub === undefined || positiveInt(next.daysPerSub) && next.daysPerSub <= 2000, 'дни в периоде');
+  check(next.defaultPrice === undefined || money(next.defaultPrice), 'цена сада');
+  if (next.exceptions !== undefined) {
+    check(record(next.exceptions) && Object.entries(next.exceptions).every(([d, type]) =>
+      date(d) && ['holiday', 'missed', 'attended'].includes(type)), 'календарь исключений');
   }
+  if (next.extraExpenses !== undefined) {
+    check(Array.isArray(next.extraExpenses), 'дополнительные расходы');
+    next.extraExpenses.forEach((item, i) => {
+      const name = 'расход №' + (i + 1);
+      check(record(item) && date(item.date) && money(item.amount) && (item.note === undefined || typeof item.note === 'string'), name);
+      item.id = id(item.id, name);
+    });
+    unique(next.extraExpenses, 'расходы');
+  }
+  if (next.english !== undefined) {
+    const english = next.english;
+    check(record(english) && Array.isArray(english.subscriptions), 'английский');
+    check(english.lessonsPerSub === undefined || positiveInt(english.lessonsPerSub) && english.lessonsPerSub <= 2000, 'уроки в абонементе');
+    check(english.defaultPrice === undefined || money(english.defaultPrice), 'цена английского');
+    english.subscriptions.forEach((sub, i) => {
+      const name = 'абонемент английского №' + (i + 1);
+      check(record(sub) && Array.isArray(sub.lessons) && money(sub.price) && optionalBool(sub.isPaid), name);
+      sub.id = id(sub.id, name);
+      sub.lessons.forEach((lesson, j) => {
+        const label = name + ', урок №' + (j + 1);
+        check(record(lesson) && date(lesson.date) &&
+          ['planned', 'attended', 'canceled', 'unvisited_override'].includes(lesson.status) &&
+          optionalBool(lesson.isPaid) && (lesson.note === undefined || typeof lesson.note === 'string'), label);
+        lesson.id = id(lesson.id, label);
+      });
+      unique(sub.lessons, name);
+    });
+    unique(english.subscriptions, 'абонементы английского');
+  }
+  if (next.telegram !== undefined) {
+    check(record(next.telegram) && (next.telegram.sentAlertsLog === undefined || record(next.telegram.sentAlertsLog)) &&
+      ['botToken', 'chatId'].every(key => next.telegram[key] === undefined || typeof next.telegram[key] === 'string'), 'настройки Telegram');
+  }
+  return ensureDataIntegrity({ ...structuredClone(defaultState), ...next });
 }
 
-async function pullFromCloud(silent = false) {
-  const apiKey = document.getElementById('cloudApiKeyInput')?.value.trim() || cloudConfig.apiKey;
-  const binId = document.getElementById('cloudBinIdInput')?.value.trim() || cloudConfig.binId;
-  if (!apiKey || !binId) return;
-  updateCloudBadge('☁️ Загр...', true);
+function canonicalSyncData(value) {
+  if (Array.isArray(value)) return '[' + value.map(canonicalSyncData).join(',') + ']';
+  if (value !== null && typeof value === 'object') {
+    return '{' + Object.keys(value).filter(k => value[k] !== undefined).sort().map(key =>
+      JSON.stringify(key) + ':' + canonicalSyncData(value[key])).join(',') + '}';
+  }
+  return JSON.stringify(value);
+}
+
+async function syncFingerprint(data) {
+  const { updatedAt, simulatedToday, __localSync, ...shared } = data;
+  // A simulated date and the local clock do not define a data revision.
+  const canonical = canonicalSyncData(JSON.parse(JSON.stringify(shared)));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function syncStatus(badge, message, ok) {
+  updateCloudBadge(badge, ok);
+  if (message) showCloudMessage(message, !ok);
+}
+
+let cloudSyncQueue = Promise.resolve();
+
+function queueCloudSync(action, silent) {
+  cloudSyncQueue = cloudSyncQueue.then(() => syncWithCloud(action, silent)).catch(() => {
+    syncStatus('☁️ Ошибка', 'Синхронизация не завершена. Проверьте сеть и настройки; локальные изменения сохранены.', false);
+  });
+  return cloudSyncQueue;
+}
+
+async function syncWithCloud(action, silent) {
+  const { apiKey, binId } = cloudConfig;
+  if (!apiKey || !binId) {
+    if (!silent) showCloudMessage('Сначала сохраните API-ключ и ID базы.', true);
+    return;
+  }
+  if (!silent && (document.getElementById('cloudApiKeyInput').value.trim() !== apiKey ||
+                   document.getElementById('cloudBinIdInput').value.trim() !== binId)) {
+    showCloudMessage('Сначала сохраните изменённые настройки облака.', true);
+    return;
+  }
+  const originalRaw = lastLocalRaw;
+  const sameConfig = () => apiKey === cloudConfig.apiKey && binId === cloudConfig.binId;
+  const unchanged = () => sameConfig() && originalRaw === lastLocalRaw && originalRaw === localStorage.getItem(STORAGE_KEY);
+  const snapshot = structuredClone(state);
+  const hold = syncMeta.hold === true;
+  const base = syncMeta.binId === binId ? syncMeta.base : null;
+  const endpoint = `https://api.jsonbin.io/v3/b/${encodeURIComponent(binId)}`;
+  const headers = { 'X-Master-Key': apiKey };
+  const read = await fetch(endpoint + '/latest', { headers, cache: 'no-store', signal: AbortSignal.timeout(10000) });
+  if (!read.ok) {
+    syncStatus('☁️ Ошибка', 'Облачную копию не удалось прочитать. Замена данных не выполнялась.', false);
+    return;
+  }
+  let remote;
   try {
-    const res = await fetch(`https://api.jsonbin.io/v3/b/${binId}/latest`, {
-      headers: { 'X-Master-Key': apiKey }
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.record && data.record.subscriptions) {
-        const currentSimDate = state.simulatedToday; // Сохраняем текущую дату пользователя
-        state = ensureDataIntegrity({ ...defaultState, ...data.record });
-        state.simulatedToday = currentSimDate || toISODate(new Date());
-        await saveState(true);
-        updateCloudBadge('☁️ Синхр.', true);
-        if (!silent) showCloudMessage('✅ Данные загружены из облака!');
+    const record = (await read.json()).record;
+    // A brand new, empty bin can be initialized explicitly, never by autosync.
+    if (record && !Array.isArray(record) && typeof record === 'object' && Object.keys(record).length === 0) {
+      if (action !== 'push' || silent || !unchanged() ||
+          !confirm('Облачная база пуста. Записать в неё данные этого устройства?')) {
+        syncStatus('☁️ База пуста', 'Автозапись не выполнялась. Для подключения пустой базы нажмите «Отправить в облако».', false);
+        return;
       }
+    } else {
+      remote = normalizeIncomingState(record);
     }
-  } catch (e) {
-    updateCloudBadge('☁️ Офлайн', false);
+  } catch (error) {
+    syncStatus('☁️ Ошибка', 'Облачная копия не прошла проверку. Замена данных не выполнялась.', false);
+    return;
+  }
+  const [localVersion, remoteVersion] = await Promise.all([syncFingerprint(snapshot), remote ? syncFingerprint(remote) : Promise.resolve(null)]);
+  if (!unchanged()) {
+    if (sameConfig()) syncStatus('☁️ Ожидание', 'Локальные данные изменились во время проверки. Повторите синхронизацию.', false);
+    return;
+  }
+  const nextMeta = { binId, base: remoteVersion, hold: false };
+  if (localVersion === remoteVersion) {
+    persistLocal(state, nextMeta);
+    syncStatus('☁️ Синхр.', 'Локальная и облачная копии совпадают.', true);
+    return;
+  }
+  const localEdited = hold || (base ? localVersion !== base : hasLocalState);
+  const remoteEdited = !base || remoteVersion !== base;
+  if (action === 'pull' && (!localEdited || !silent)) {
+    if (localEdited && !confirm('Копии отличаются. Заменить данные на этом устройстве облачной копией? Текущая копия останется доступной в Настройках.')) {
+      syncStatus('☁️ Расхождение', 'Локальная копия оставлена без изменений.', false);
+      return;
+    }
+    remote.simulatedToday = state.simulatedToday;
+    if (hasLocalState) replaceLocal(remote, nextMeta);
+    else persistLocal(remote, nextMeta);
+    render();
+    syncStatus('☁️ Синхр.', 'Данные загружены из облака.', true);
+    return;
+  }
+  if (action === 'push' && (!silent || (base && localEdited && !remoteEdited && !hold))) {
+    if (remote && !silent && (remoteEdited || hold) && !confirm('Отправить данные этого устройства и заменить текущую облачную копию?')) {
+      syncStatus('☁️ Расхождение', 'Облачная копия оставлена без изменений.', false);
+      return;
+    }
+    const write = await fetch(endpoint, {
+      method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(snapshot), signal: AbortSignal.timeout(10000)
+    });
+    if (!write.ok) {
+      syncStatus('☁️ Ошибка', 'Отправка не завершена. Локальная копия сохранена.', false);
+      return;
+    }
+    // A same-tab edit during PUT is still pending; never mark it as uploaded.
+    if (sameConfig() && lastLocalRaw === localStorage.getItem(STORAGE_KEY)) {
+      const newerLocal = originalRaw !== lastLocalRaw;
+      const keepHold = newerLocal && syncMeta.hold;
+      persistLocal(state, { binId, base: localVersion, hold: keepHold });
+      syncStatus(newerLocal ? '☁️ Ожидание' : '☁️ Синхр.',
+        newerLocal ? 'После отправки появились новые локальные изменения.' : 'Локальная копия отправлена в облако.', true);
+    }
+    return;
+  }
+  if (hold) {
+    syncStatus('☁️ Импорт локально', 'Импорт сохранён только на устройстве. Для публикации нажмите «Отправить в облако».', false);
+  } else if (localEdited && remoteEdited) {
+    syncStatus('☁️ Расхождение', 'Копии различаются. Автозамена остановлена. Проверьте данные и выберите, какую копию сохранить.', false);
+  } else if (localEdited) {
+    syncStatus('☁️ Не отправлено', 'На устройстве есть неотправленные изменения.', false);
+    if (action === 'pull' && base && !remoteEdited) setTimeout(() => pushToCloud(true), 0);
+  } else {
+    syncStatus('☁️ Есть обновление', 'В облаке есть изменения. Выполните загрузку.', false);
   }
 }
+
+function pushToCloud(silent = false) { return queueCloudSync('push', silent); }
+function pullFromCloud(silent = false) { return queueCloudSync('pull', silent); }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && cloudConfig.apiKey && cloudConfig.binId) {
-    pullFromCloud(true);
-  }
+  if (document.visibilityState === 'visible' && cloudConfig.apiKey && cloudConfig.binId) pullFromCloud(true);
 });
+window.addEventListener('online', () => pullFromCloud(true));
 
-function exportJsonFile() {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+function downloadJson(text, filename) {
+  const blob = new Blob([text], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `uley-data-${state.simulatedToday}.json`;
+  a.download = filename;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function importJsonFile(event) {
-  const file = event.target.files[0];
+function exportJsonFile() {
+  downloadJson(JSON.stringify(state, null, 2), `uley-data-${state.simulatedToday}.json`);
+}
+
+function updateRecoveryButton() {
+  document.getElementById('previousBackupButton').hidden = !localStorage.getItem(REPLACEMENT_BACKUP_KEY);
+}
+
+function downloadPreviousBackup() {
+  const saved = localStorage.getItem(REPLACEMENT_BACKUP_KEY);
+  if (saved) downloadJson(saved, 'uley-previous-state.json');
+}
+
+function showImportMessage(message, isError = false) {
+  const el = document.getElementById('importStatus');
+  el.textContent = message;
+  el.className = `text-xs ${isError ? 'text-rose-700 dark:text-rose-300' : 'text-slate-600 dark:text-slate-300'}`;
+}
+
+async function importJsonFile(event) {
+  const input = event.target;
+  const file = input.files[0];
   if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (e) => {
+  const before = lastLocalRaw;
+  try {
+    let candidate;
     try {
-      state = ensureDataIntegrity({ ...defaultState, ...JSON.parse(e.target.result) });
-      saveState();
-    } catch (err) {
-      alert('Ошибка чтения файла.');
+      candidate = normalizeIncomingState(JSON.parse(await file.text()));
+    } catch (error) {
+      const reason = error instanceof SyntaxError ? 'Файл не является корректным JSON.' : error.message;
+      showImportMessage('Импорт отклонён. ' + reason + ' Данные не изменены.', true);
+      return;
     }
-  };
-  reader.readAsText(file);
+    if (before !== lastLocalRaw || before !== localStorage.getItem(STORAGE_KEY)) {
+      showImportMessage('Данные изменились во время проверки файла. Повторите импорт.', true);
+      return;
+    }
+    if (!confirm('Заменить данные на этом устройстве содержимым файла? Предыдущую копию можно будет скачать в Настройках. В облако файл не отправится автоматически.')) {
+      showImportMessage('Импорт отменён. Данные не изменены.');
+      return;
+    }
+    candidate.updatedAt = Date.now();
+    candidate.simulatedToday = state.simulatedToday;
+    replaceLocal(candidate, { ...syncMeta, hold: true });
+    clearTimeout(cloudPushTimeout);
+    render();
+    if (cloudConfig.apiKey && cloudConfig.binId) updateCloudBadge('☁️ Импорт локально', false);
+    showImportMessage('Импорт завершён. Предыдущая копия сохранена. Данные импортированы только на это устройство.');
+  } catch (error) {
+    showImportMessage('Не удалось завершить импорт. Проверьте свободное место и состояние данных.', true);
+  } finally {
+    input.value = '';
+  }
 }
 
 function openReportModal() {
@@ -2722,6 +2947,7 @@ function render() {
 // ПРАВИЛЬНЫЙ СТАРТ ПРИЛОЖЕНИЯ
 async function bootApp() {
   updateCloudBadge();
+  updateRecoveryButton();
   updatePushBadge();
   render(); // Быстрая отрисовка без отправки уведомлений
   
