@@ -88,7 +88,7 @@ class SyncImport(unittest.TestCase):
                 return route.fulfill(headers={"Access-Control-Allow-Origin": "*"}, json={"record": self.remote})
         return route.abort()
 
-    def open(self, data=None, cloud=True, mobile=False):
+    def open(self, data=None, cloud=True, mobile=False, clock_time=None):
         args = self.pw.devices["Pixel 7"].copy() if mobile else {"viewport": {"width": 1366, "height": 900}}
         ctx = self.browser.new_context(**args, service_workers="block", timezone_id="Europe/Moscow")
         self.addCleanup(ctx.close)
@@ -102,7 +102,10 @@ class SyncImport(unittest.TestCase):
             + ")) { if(v!==null) localStorage.setItem(k,JSON.stringify(v)); } localStorage.setItem('qa-seeded','true'); }"
         )
         p = ctx.new_page()
-        p.clock.set_fixed_time("2026-10-12T10:00:00+03:00")
+        if clock_time:
+            p.clock.install(time=clock_time)
+        else:
+            p.clock.set_fixed_time("2026-10-12T10:00:00+03:00")
         p.on("pageerror", lambda e: self.errors.append(str(e)))
         p.on("dialog", self.answer_dialog)
         p.goto(self.url)
@@ -307,6 +310,82 @@ class SyncImport(unittest.TestCase):
         self.assertEqual(saved["exceptions"]["2026-10-12"], "missed")
         self.assertNotIn("__localSync", saved)
         self.assertEqual(self.errors, [])
+
+
+    def attendance_data(self, status="planned", exception=None):
+        data = copy.deepcopy(STUB)
+        data["startDate"] = "2026-12-03"
+        data["english"]["subscriptions"] = [{
+            "id": 1, "price": 5600, "lessons": [
+                {"id": 101, "date": "2026-12-03", "status": status},
+            ],
+        }]
+        if exception:
+            data["exceptions"]["2026-12-03"] = exception
+        return data
+
+    def attendance_counts(self, p):
+        return p.evaluate("""() => {
+            const garden = calculateSchedule().subStats[0];
+            const english = enrichEnglishSubscriptions()[0];
+            return [state.simulatedToday, garden.completedCount, english.attendedCount,
+                garden.remainingVisits, garden.remainingAfterToday];
+        }""")
+
+    def test_calendar_rollover_leaves_current_day_planned_until_next_date(self):
+        p = self.open(self.attendance_data(), cloud=False,
+                      clock_time="2026-12-03T23:59:50+03:00")
+        garden_day = p.locator('[onclick="toggleDayStatus(\'2026-12-03\')"]')
+        self.assertIn("План", garden_day.inner_text())
+        p.locator("#deskNav-english").click()
+        lesson = p.locator('[onclick="toggleEngLessonAttended(1, 101)"]:visible')
+        self.assertIn("План", lesson.inner_text())
+        self.assertEqual(self.attendance_counts(p), ["2026-12-03", 0, 0, 20, 19])
+        p.clock.fast_forward(11000)
+        self.assertIn("Проведено", lesson.inner_text())
+        self.assertEqual(self.attendance_counts(p), ["2026-12-04", 1, 1, 19, 18])
+        p.locator("#deskNav-garden").click()
+        self.assertIn("✓", garden_day.inner_text())
+        self.assertNotIn("План", garden_day.inner_text())
+        self.assertEqual(self.errors, [])
+
+    def test_manual_english_attendance_counts_today_and_can_be_undone(self):
+        p = self.open(self.attendance_data(), cloud=False, mobile=True,
+                      clock_time="2026-12-03T00:01:00+03:00")
+        p.locator("#mobNav-english").click()
+        lesson = p.locator('[onclick="toggleEngLessonAttended(1, 101)"]:visible')
+        self.assertIn("План", lesson.inner_text())
+        lesson.click()
+        self.assertIn("Был", lesson.inner_text())
+        self.assertEqual(self.attendance_counts(p)[1:3], [0, 1])
+        lesson.click()
+        self.assertIn("План", lesson.inner_text())
+        self.assertEqual(self.attendance_counts(p)[1:3], [0, 0])
+        self.assertEqual(self.stored(p)["english"]["subscriptions"][0]["lessons"][0]["status"], "unvisited_override")
+
+    def test_missed_day_and_cancelled_lesson_stay_uncompleted(self):
+        p = self.open(self.attendance_data("canceled", "missed"), cloud=False,
+                      clock_time="2026-12-03T23:59:50+03:00")
+        p.clock.fast_forward(11000)
+        self.assertEqual(self.attendance_counts(p)[1:3], [0, 0])
+        p.locator("#deskNav-english").click()
+        self.assertTrue(p.locator('[onclick="toggleEngLessonCancel(1, 101)"]:visible').is_visible())
+
+    def test_simulated_date_survives_real_rollover_until_reset(self):
+        p = self.open(self.attendance_data("canceled"), cloud=False,
+                      clock_time="2026-12-03T23:59:50+03:00")
+        self.visit_settings(p)
+        p.locator("#simulatedTodayInput").fill("2026-12-03")
+        # Dispatch change even if the date already matched today.
+        p.locator("#simulatedTodayInput").dispatch_event("change")
+        p.locator("#deskNav-english").click()
+        p.locator('[onclick="toggleEngLessonCancel(1, 101)"]:visible').click()
+        self.assertEqual(self.stored(p)["english"]["subscriptions"][0]["lessons"][0]["status"], "planned")
+        p.clock.fast_forward(11000)
+        self.assertEqual(self.attendance_counts(p)[0:3], ["2026-12-03", 0, 0])
+        self.visit_settings(p)
+        p.get_by_title("Вернуть реальную дату").click()
+        self.assertEqual(self.attendance_counts(p)[0:3], ["2026-12-04", 1, 1])
 
 
 if __name__ == "__main__":

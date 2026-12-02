@@ -356,6 +356,32 @@ let syncMeta = {};
 let state = loadState();
 let cloudConfig = loadCloudConfig();
 state.simulatedToday = toISODate(new Date());
+let simulatedDateOverride = false;
+let calendarRolloverTimer;
+
+function isPastAttendanceDate(isoDate) {
+  // A planned visit belongs to the whole calendar day, including tonight.
+  return isoDate < state.simulatedToday;
+}
+
+function isEnglishLessonCompleted(lesson) {
+  return lesson.status === 'attended' ||
+    (lesson.status === 'planned' && isPastAttendanceDate(lesson.date));
+}
+
+function syncCalendarDate() {
+  const now = new Date();
+  const today = toISODate(now);
+  if (!simulatedDateOverride && state.simulatedToday !== today) {
+    state.simulatedToday = today;
+    render();
+  }
+
+  clearTimeout(calendarRolloverTimer);
+  const nextMidnight = new Date(now);
+  nextMidnight.setHours(24, 0, 0, 0);
+  calendarRolloverTimer = setTimeout(syncCalendarDate, nextMidnight - now);
+}
 
 function loadState() {
   const saved = lastLocalRaw || localStorage.getItem('kg_tracker_state_v5') || localStorage.getItem('kg_tracker_state_v4');
@@ -522,7 +548,7 @@ function enrichEnglishSubscriptions() {
     const unitPrice = Math.round((sub.price || 5600) / targetCount);
 
     const enrichedLessons = orderedLessons.map(lesson => {
-      const effectiveCompleted = (lesson.status === 'attended') || (lesson.status === 'planned' && lesson.date <= state.simulatedToday);
+      const effectiveCompleted = isEnglishLessonCompleted(lesson);
 
       if (lesson.status === 'canceled') {
         canceledCount++;
@@ -694,7 +720,7 @@ function toggleEngLessonCancel(subId, lessonId) {
       });
     }
   } else {
-    lesson.status = (lesson.date <= state.simulatedToday) ? 'attended' : 'planned';
+    lesson.status = isPastAttendanceDate(lesson.date) ? 'attended' : 'planned';
     if (lesson.note === 'Перенос (+1 занятие)') lesson.note = '';
 
     const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
@@ -715,7 +741,7 @@ function toggleEngLessonAttended(subId, lessonId) {
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (!lesson || lesson.status === 'canceled') return;
 
-  const isCurrentlyDone = (lesson.status === 'attended') || (lesson.status === 'planned' && lesson.date <= state.simulatedToday);
+  const isCurrentlyDone = isEnglishLessonCompleted(lesson);
   if (isCurrentlyDone) {
     lesson.status = 'unvisited_override';
   } else {
@@ -1493,7 +1519,7 @@ function calculateSchedule() {
 
   const subStats = state.subscriptions.map((sub, idx) => ({
     ...sub, index: idx + 1, startDate: null, endDate: null, attendedCount: 0, completedCount: 0,
-    missedCount: 0, missedDates: [], holidayDates: [], attendedDates: [], remainingAfterToday: 0, isPast: false
+    missedCount: 0, missedDates: [], holidayDates: [], attendedDates: [], remainingVisits: 0, remainingAfterToday: 0, isPast: false
   }));
 
   const dayMap = {};
@@ -1530,11 +1556,13 @@ function calculateSchedule() {
 
       if (attendedInCurrentSub === 1) dayMap[iso].isSubStart = true;
 
-      if (iso <= state.simulatedToday) {
+      if (isPastAttendanceDate(iso)) {
         dayMap[iso].isCompletedVisit = true;
         activeSub.completedCount++;
       } else {
-        activeSub.remainingAfterToday++;
+        activeSub.remainingVisits++;
+        // Keep the renewal reminder tied to dates strictly after today.
+        if (iso > state.simulatedToday) activeSub.remainingAfterToday++;
       }
 
       activeSub.endDate = iso;
@@ -1715,12 +1743,14 @@ function updateBasePrice(val) {
 
 function updateSimulatedToday(val) {
   if (!val) return;
+  simulatedDateOverride = true;
   state.simulatedToday = val;
   expandedMonthsOverride.clear();
   saveState();
 }
 
 function resetSimulatedToday() {
+  simulatedDateOverride = false;
   state.simulatedToday = toISODate(new Date());
   expandedMonthsOverride.clear();
   saveState();
@@ -2761,7 +2791,7 @@ function render() {
           <div class="mt-3 grid grid-cols-3 gap-1.5 text-xs bg-slate-50 dark:bg-slate-800/70 p-2 rounded-xl border border-slate-200/80 dark:border-slate-700 text-center">
             <div><span class="text-slate-400 block text-[10px]">Отхожено</span><span class="font-extrabold text-emerald-700 dark:text-emerald-400">✓ ${sub.completedCount}/${state.daysPerSub}</span></div>
             <div><span class="text-slate-400 block text-[10px]">Пропусков</span><span class="font-extrabold ${sub.missedCount > 0 ? 'text-amber-600 dark:text-amber-500' : 'text-slate-700 dark:text-slate-300'}">+${sub.missedCount}</span></div>
-            <div><span class="text-slate-400 block text-[10px]">Осталось</span><span class="font-extrabold text-indigo-600 dark:text-indigo-400">${sub.remainingAfterToday} дн.</span></div>
+            <div><span class="text-slate-400 block text-[10px]">Осталось</span><span class="font-extrabold text-indigo-600 dark:text-indigo-400">${sub.remainingVisits} дн.</span></div>
           </div>
         </div>
         <div class="mt-3 pt-2 border-t border-slate-200/60 dark:border-slate-800 flex justify-between items-center text-xs" onclick="event.stopPropagation()">
@@ -2996,4 +3026,9 @@ document.addEventListener('touchend', e => {
   }
 }, {passive: true});
 
+syncCalendarDate();
+window.addEventListener('focus', syncCalendarDate);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') syncCalendarDate();
+});
 bootApp();
