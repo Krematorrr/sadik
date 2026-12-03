@@ -332,9 +332,9 @@ class SyncImport(unittest.TestCase):
                 garden.remainingVisits, garden.remainingAfterToday];
         }""")
 
-    def test_calendar_rollover_leaves_current_day_planned_until_next_date(self):
+    def test_attendance_updates_at_14_without_reload(self):
         p = self.open(self.attendance_data(), cloud=False,
-                      clock_time="2026-12-03T23:59:50+03:00")
+                      clock_time="2026-12-03T13:59:50+03:00")
         garden_day = p.locator('[onclick="toggleDayStatus(\'2026-12-03\')"]')
         self.assertIn("План", garden_day.inner_text())
         p.locator("#deskNav-english").click()
@@ -343,10 +343,12 @@ class SyncImport(unittest.TestCase):
         self.assertEqual(self.attendance_counts(p), ["2026-12-03", 0, 0, 20, 19])
         p.clock.fast_forward(11000)
         self.assertIn("Проведено", lesson.inner_text())
-        self.assertEqual(self.attendance_counts(p), ["2026-12-04", 1, 1, 19, 18])
+        self.assertEqual(self.attendance_counts(p), ["2026-12-03", 1, 1, 19, 19])
         p.locator("#deskNav-garden").click()
         self.assertIn("✓", garden_day.inner_text())
         self.assertNotIn("План", garden_day.inner_text())
+        p.clock.fast_forward(10 * 60 * 60 * 1000)
+        self.assertEqual(self.attendance_counts(p), ["2026-12-04", 1, 1, 19, 18])
         self.assertEqual(self.errors, [])
 
     def test_manual_english_attendance_counts_today_and_can_be_undone(self):
@@ -365,7 +367,7 @@ class SyncImport(unittest.TestCase):
 
     def test_missed_day_and_cancelled_lesson_stay_uncompleted(self):
         p = self.open(self.attendance_data("canceled", "missed"), cloud=False,
-                      clock_time="2026-12-03T23:59:50+03:00")
+                      clock_time="2026-12-03T13:59:50+03:00")
         p.clock.fast_forward(11000)
         self.assertEqual(self.attendance_counts(p)[1:3], [0, 0])
         p.locator("#deskNav-english").click()

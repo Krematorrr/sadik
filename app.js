@@ -355,32 +355,38 @@ let hasLocalState = Boolean(lastLocalRaw || localStorage.getItem('kg_tracker_sta
 let syncMeta = {};
 let state = loadState();
 let cloudConfig = loadCloudConfig();
-state.simulatedToday = toISODate(new Date());
+const ATTENDANCE_HOUR = 14;
+const initialCalendarTime = new Date();
+state.simulatedToday = toISODate(initialCalendarTime);
+let attendanceCutoffReached = initialCalendarTime.getHours() >= ATTENDANCE_HOUR;
 let simulatedDateOverride = false;
 let calendarRolloverTimer;
 
-function isPastAttendanceDate(isoDate) {
-  // A planned visit belongs to the whole calendar day, including tonight.
-  return isoDate < state.simulatedToday;
+function isAttendanceDue(isoDate) {
+  return isoDate < state.simulatedToday ||
+    (isoDate === state.simulatedToday && !simulatedDateOverride && attendanceCutoffReached);
 }
 
 function isEnglishLessonCompleted(lesson) {
   return lesson.status === 'attended' ||
-    (lesson.status === 'planned' && isPastAttendanceDate(lesson.date));
+    (lesson.status === 'planned' && isAttendanceDue(lesson.date));
 }
 
 function syncCalendarDate() {
   const now = new Date();
   const today = toISODate(now);
-  if (!simulatedDateOverride && state.simulatedToday !== today) {
+  const nextCutoffReached = now.getHours() >= ATTENDANCE_HOUR;
+  const calendarChanged = state.simulatedToday !== today || attendanceCutoffReached !== nextCutoffReached;
+  attendanceCutoffReached = nextCutoffReached;
+  if (!simulatedDateOverride && calendarChanged) {
     state.simulatedToday = today;
     render();
   }
 
   clearTimeout(calendarRolloverTimer);
-  const nextMidnight = new Date(now);
-  nextMidnight.setHours(24, 0, 0, 0);
-  calendarRolloverTimer = setTimeout(syncCalendarDate, nextMidnight - now);
+  const nextUpdate = new Date(now);
+  nextUpdate.setHours(attendanceCutoffReached ? 24 : ATTENDANCE_HOUR, 0, 0, 0);
+  calendarRolloverTimer = setTimeout(syncCalendarDate, nextUpdate - now);
 }
 
 function loadState() {
@@ -720,7 +726,7 @@ function toggleEngLessonCancel(subId, lessonId) {
       });
     }
   } else {
-    lesson.status = isPastAttendanceDate(lesson.date) ? 'attended' : 'planned';
+    lesson.status = lesson.date < state.simulatedToday ? 'attended' : 'planned';
     if (lesson.note === 'Перенос (+1 занятие)') lesson.note = '';
 
     const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
@@ -1560,7 +1566,7 @@ function calculateSchedule() {
 
       if (attendedInCurrentSub === 1) dayMap[iso].isSubStart = true;
 
-      if (isPastAttendanceDate(iso)) {
+      if (isAttendanceDue(iso)) {
         dayMap[iso].isCompletedVisit = true;
         activeSub.completedCount++;
       } else {
@@ -1755,7 +1761,7 @@ function updateSimulatedToday(val) {
 
 function resetSimulatedToday() {
   simulatedDateOverride = false;
-  state.simulatedToday = toISODate(new Date());
+  syncCalendarDate();
   expandedMonthsOverride.clear();
   saveState();
 }
