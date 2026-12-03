@@ -795,6 +795,11 @@ function addManualEngLessonRow(subId) {
 }
 
 function addEnglishSubscription() {
+  appendEnglishSubscription(false);
+  saveState();
+}
+
+function appendEnglishSubscription(isPaid) {
   const subs = state.english.subscriptions;
   const nextId = subs.length > 0 ? Math.max(...subs.map(s => s.id)) + 1 : 1;
   const targetCount = state.english.lessonsPerSub || 8;
@@ -813,7 +818,7 @@ function addEnglishSubscription() {
       id: Date.now() + i,
       date: curDate,
       status: 'planned',
-      isPaid: false,
+      isPaid,
       note: ''
     });
   }
@@ -821,12 +826,11 @@ function addEnglishSubscription() {
   subs.push({
     id: nextId,
     price: state.english.defaultPrice || 5600,
-    isPaid: false,
+    isPaid,
     hiddenManually: false,
     forceShow: false,
     lessons: newLessons
   });
-  saveState();
 }
 
 function updateEngSubPrice(subId, val) {
@@ -1790,6 +1794,11 @@ function selectSubHighlight(subIndex) {
 }
 
 function addSubscription() {
+  appendGardenPeriod(false);
+  saveState();
+}
+
+function appendGardenPeriod(isPaid) {
   if (!state.subscriptions) state.subscriptions = [];
 
   // Генерируем аккуратный порядковый ID (1, 2, 3...), игнорируя старые 13-значные таймстампы
@@ -1801,11 +1810,10 @@ function addSubscription() {
   state.subscriptions.push({
     id: nextId,
     price: state.defaultPrice,
-    isPaid: false,
+    isPaid,
     hiddenManually: false,
     forceShow: false
   });
-  saveState();
 }
 
 function resetViewFilters() {
@@ -1935,7 +1943,8 @@ function checkPaymentNotifications(subStats, currentSub) {
   // Определяем, за какой абонемент мы сейчас должны платить
   // Если текущий не оплачен — платим за него. Если текущий оплачен — смотрим на следующий.
   const targetIndex = currentSub.isPaid ? currentSub.index + 1 : currentSub.index;
-  const targetSub = subStats.find(s => s.index === targetIndex) || { 
+  const existingTarget = subStats.find(s => s.index === targetIndex);
+  const targetSub = existingTarget || {
     index: targetIndex, 
     price: state.defaultPrice || 28800, 
     startDate: currentSub.endDate, // Для нового абонемента ставим условную дату старта
@@ -1961,7 +1970,7 @@ function checkPaymentNotifications(subStats, currentSub) {
           <div class="text-sm font-bold text-slate-800 dark:text-white mt-1">${alertMessage}</div>
           <div class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">К оплате Период сада #${targetSub.index}: ${targetSub.price.toLocaleString('ru-RU')} ₽.</div>
         </div>
-        <button onclick="if(typeof toggleSubPaid==='function')toggleSubPaid(${targetSub.index});else{state.subscriptions.find(s=>s.id===${targetSub.id} || s.index===${targetSub.index}).isPaid=true;saveState();render();}" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-sm shrink-0 cursor-pointer">
+        <button data-sub-id="${escapeHtml(String(existingTarget?.id ?? currentSub.id))}" data-next="${!existingTarget}" onclick="quickPayGarden(this.dataset.subId, this.dataset.next === 'true')" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-sm shrink-0 cursor-pointer">
           ✓ Отметить #${targetSub.index} оплаченным
         </button>
       </div>
@@ -1987,7 +1996,7 @@ function checkEnglishNotifications(engStats) {
           <div class="text-sm font-bold text-slate-800 dark:text-white mt-1">В Абонементе #${activeEngSub.index} не оплачено ${unpaidCount} ур.</div>
           <div class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">К доплате: ${activeEngSub.remainingToPay.toLocaleString('ru-RU')} ₽ (${activeEngSub.unitPrice || 700} ₽/ур.).</div>
         </div>
-        <button onclick="quickPayEnglishDebt(${activeEngSub.index})" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-sm shrink-0 cursor-pointer">
+        <button data-sub-id="${escapeHtml(String(activeEngSub.id))}" onclick="quickPayEnglish(this.dataset.subId)" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-sm shrink-0 cursor-pointer">
           ✓ Оплатить долг (${activeEngSub.remainingToPay.toLocaleString('ru-RU')} ₽)
         </button>
       </div>
@@ -2010,7 +2019,7 @@ function checkEnglishNotifications(engStats) {
             <div class="text-sm font-bold text-slate-800 dark:text-white mt-1">В Абонементе #${activeEngSub.index} осталось ${activeEngSub.remainingCount} ${activeEngSub.remainingCount === 1 ? 'занятие' : 'занятия'}</div>
             <div class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Подготовьте оплату за Абонемент #${nextIndex}: ${defaultPrice.toLocaleString('ru-RU')} ₽ (8 ур.).</div>
           </div>
-          <button onclick="quickPayNextEnglishSub(${nextIndex})" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-sm shrink-0 cursor-pointer">
+          <button data-sub-id="${escapeHtml(String(nextSub?.id ?? activeEngSub.id))}" data-next="${!nextSub}" onclick="quickPayEnglish(this.dataset.subId, this.dataset.next === 'true')" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold rounded-xl transition shadow-sm shrink-0 cursor-pointer">
             ✓ Отметить #${nextIndex} оплаченным
           </button>
         </div>
@@ -2019,31 +2028,36 @@ function checkEnglishNotifications(engStats) {
   }
 }
 
-// Быстрая оплата долга текущего абонемента английского
-window.quickPayEnglishDebt = function(subIndex) {
-  const sub = (state.englishSubscriptions || state.english.subscriptions || []).find(s => s.index === subIndex || s.id === subIndex);
-  if (sub && Array.isArray(sub.lessons)) {
-    sub.lessons.forEach(l => { if (l.status !== 'canceled') l.isPaid = true; });
-    sub.isPaid = true;
-    saveState();
-    render();
-  }
-};
+function quickPayGarden(subId, payNext) {
+  const subs = state.subscriptions;
+  const index = subs.findIndex(s => String(s.id) === subId);
+  if (index < 0) return;
 
-// Оплата следующего абонемента английского
-window.quickPayNextEnglishSub = function(nextIndex) {
-  let sub = (state.englishSubscriptions || state.english.subscriptions || []).find(s => s.index === nextIndex || s.id === nextIndex);
-  if (!sub && typeof addEnglishSubscription === 'function') {
-    addEnglishSubscription();
-    sub = (state.englishSubscriptions || state.english.subscriptions || []).find(s => s.index === nextIndex || s.id === nextIndex);
-  }
-  if (sub && Array.isArray(sub.lessons)) {
-    sub.lessons.forEach(l => { if (l.status !== 'canceled') l.isPaid = true; });
+  const sub = subs[index + Number(payNext)];
+  if (sub) {
     sub.isPaid = true;
+  } else {
+    appendGardenPeriod(true);
   }
   saveState();
   render();
-};
+}
+
+function quickPayEnglish(subId, payNext = false) {
+  const subs = state.english.subscriptions;
+  const index = subs.findIndex(s => String(s.id) === subId);
+  if (index < 0) return;
+
+  const sub = subs[index + Number(payNext)];
+  if (sub) {
+    sub.lessons.forEach(l => { if (l.status !== 'canceled') l.isPaid = true; });
+    sub.isPaid = true;
+  } else {
+    appendEnglishSubscription(true);
+  }
+  saveState();
+  render();
+}
 
 function getAlertDatesForSub(sub) {
   const dates = sub.attendedDates;
