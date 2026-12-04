@@ -431,14 +431,14 @@ function replaceLocal(nextState, nextMeta) {
 
 let cloudPushTimeout = null;
 
-function saveState() {
-  ensureDataIntegrity(state);
+function saveState(nextState = state) {
+  ensureDataIntegrity(nextState);
   try {
-    persistLocal({ ...state, updatedAt: Date.now() });
+    persistLocal({ ...nextState, updatedAt: Date.now() });
   } catch (error) {
     updateCloudBadge('⚠ Не сохранено', false);
     alert('Изменения не сохранены на устройстве. Проверьте свободное место в браузере.');
-    return;
+    return false;
   }
   if (cloudConfig.apiKey && cloudConfig.binId) {
     clearTimeout(cloudPushTimeout);
@@ -448,6 +448,7 @@ function saveState() {
     }
   }
   render();
+  return true;
 }
 
 // Внедряем стили для плавной анимации вкладок (один раз)
@@ -2185,6 +2186,7 @@ function normalizeIncomingState(raw) {
     check(record(next.telegram) && (next.telegram.sentAlertsLog === undefined || record(next.telegram.sentAlertsLog)) &&
       ['botToken', 'chatId'].every(key => next.telegram[key] === undefined || typeof next.telegram[key] === 'string'), 'настройки Telegram');
   }
+  if (next.weekSchedules !== undefined) next.weekSchedules = validateWeekSchedules(next.weekSchedules);
   return ensureDataIntegrity({ ...structuredClone(defaultState), ...next });
 }
 
@@ -2595,6 +2597,7 @@ function downloadICSReminders() {
 // 9. ГЛАВНЫЙ РЕНДЕР ИНТЕРФЕЙСА
 // =========================================================================
 function render() {
+  renderWeekSchedule();
   document.getElementById('basePriceInput').value = state.defaultPrice;
   document.getElementById('simulatedTodayInput').value = state.simulatedToday;
   document.getElementById('hidePastCheckbox').checked = state.hidePastPeriods;
