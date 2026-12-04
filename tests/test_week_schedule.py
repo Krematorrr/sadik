@@ -1,0 +1,126 @@
+"""Browser tests for the schedule import, without real cloud credentials."""
+import base64
+import json
+import os
+from pathlib import Path
+import unittest
+
+import test_sync_import as sync
+
+MOCK = 'https://schedule.example.test/'
+WEEK = {
+    'weekStart': '2026-11-30',
+    'theme': 'Встречаем зиму!',
+    'events': [
+        {'date': '2026-12-01', 'kind': 'english', 'title': 'Англ. язык', 'time': '10:00'},
+        {'date': '2026-12-02', 'kind': 'activity', 'title': 'Музыкальное занятие',
+         'time': '15:30', 'cancelled': True},
+        {'date': '2026-12-03', 'kind': 'english', 'title': 'Английский язык'},
+        {'date': '2026-12-04', 'kind': 'trip', 'title': 'Картинная галерея',
+         'time': '11:00', 'source': 'day', 'note': 'От группы'},
+        {'date': '2026-12-04', 'kind': 'trip', 'title': 'картинная галерея',
+         'time': '11:30', 'source': 'trip', 'note': 'Экскурсия и мастер-класс'},
+        {'date': '2026-12-05', 'kind': 'trip', 'title': 'Картинная галерея'},
+    ],
+}
+PIXEL = base64.b64decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
+)
+
+
+class WeekSchedule(unittest.TestCase):
+    setUpClass = classmethod(sync.SyncImport.setUpClass.__func__)
+    tearDownClass = classmethod(sync.SyncImport.tearDownClass.__func__)
+    setUp = sync.SyncImport.setUp
+    open = sync.SyncImport.open
+    stored = sync.SyncImport.stored
+    wait_text = sync.SyncImport.wait_text
+    answer_dialog = sync.SyncImport.answer_dialog
+
+    def route(self, route):
+        if route.request.url == MOCK:
+            headers = {
+                'Access-Control-Allow-Origin': self.url.rstrip('/'),
+                'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+                'Access-Control-Allow-Methods': 'POST, OPTIONS',
+            }
+            if route.request.method == 'OPTIONS':
+                return route.fulfill(status=204, headers=headers)
+            self.photo_calls.append(route.request.post_data_json)
+            return route.fulfill(headers=headers, json=WEEK)
+        return sync.SyncImport.route(self, route)
+
+    def test_mobile_photo_import_preview_then_persist(self):
+        self.photo_calls = []
+        data = {
+            **sync.STUB,
+            'english': {
+                **sync.STUB['english'],
+                'subscriptions': [{'id': 42, 'price': 5600, 'isPaid': True,
+                                   'lessons': [{'id': 1, 'date': '2026-12-04', 'status': 'planned'}]}],
+            },
+        }
+        p = self.open(data, mobile=True, clock_time='2026-12-04T10:00:00+03:00')
+        existing_english = p.evaluate('() => state.english')
+        self.assertIn('ещё не добавлено', p.locator('#weekScheduleSummary').inner_text())
+        p.locator('#weekScheduleImport').click()
+        p.locator('#weekScheduleFile').set_input_files(
+            Path(os.environ['ULEY_SCHEDULE_PHOTO']) if 'ULEY_SCHEDULE_PHOTO' in os.environ else
+            {'name': 'лист.png', 'mimeType': 'image/png', 'buffer': PIXEL}
+        )
+        p.locator('#weekScheduleRecognize').click()
+        p.locator('#weekScheduleEndpoint').fill(MOCK)
+        p.locator('#weekScheduleToken').fill('only-for-this-test')
+        p.locator('#weekScheduleConfigSave').click()
+        p.locator('#weekScheduleRecognize').click()
+        self.wait_text(p, '#weekScheduleStatus', 'Проверьте дни')
+        self.assertEqual(len(self.photo_calls), 1)
+        self.assertTrue(self.photo_calls[0]['image'].startswith('data:image/jpeg;base64,'))
+        self.assertNotIn('weekSchedules', self.stored(p))
+        self.assertEqual(p.locator('#weekScheduleDraftRows fieldset').count(), 5)
+        self.assertIn('разное время', p.locator('#weekScheduleDraftRows').inner_text())
+        p.get_by_role('button', name='Сохранить неделю').click()
+        self.wait_text(p, '#weekScheduleSummary', '11:30')
+        state = self.stored(p)
+        events = state['weekSchedules'][0]['events']
+        self.assertEqual([event['time'] for event in events if event['kind'] == 'english'], ['09:30', '09:30'])
+        self.assertTrue(events[1]['cancelled'])
+        self.assertEqual(events[3]['note'], 'От группы · Экскурсия и мастер-класс')
+        self.assertEqual(state['english'], existing_english)
+        self.assertNotIn('data:image', json.dumps(state))
+        p.reload()
+        p.get_by_text('Вся неделя', exact=True).click()
+        p.get_by_text('Исходное фото', exact=True).click()
+        p.wait_for_function("document.querySelector('#weekSchedulePhotoImage').naturalWidth > 0")
+        self.wait_text(p, '#weekScheduleDays', 'Отменено')
+        self.assertFalse(self.errors, self.errors)
+
+    def test_reimport_replaces_one_week_and_validates_backup(self):
+        p = self.open(sync.STUB, clock_time='2026-12-04T10:00:00+03:00')
+        p.locator('#weekScheduleImport').click()
+        p.get_by_text('Вставить результат из ChatGPT').click()
+        p.locator('#weekScheduleJson').fill(json.dumps(WEEK, ensure_ascii=False))
+        p.locator('#weekScheduleParseJson').click()
+        p.get_by_role('button', name='Сохранить неделю').click()
+        self.wait_text(p, '#weekScheduleSummary', 'Встречаем зиму!')
+        p.locator('#weekScheduleImport').click()
+        revised = {'weekStart': WEEK['weekStart'], 'theme': 'Новая тема', 'events': []}
+        p.locator('#weekScheduleJson').fill(json.dumps(revised, ensure_ascii=False))
+        p.locator('#weekScheduleParseJson').click()
+        self.wait_text(p, '#weekScheduleChanges', 'Уйдут старые записи')
+        self.assertEqual(len(self.stored(p)['weekSchedules'][0]['events']), 5)
+        p.get_by_role('button', name='Сохранить неделю').click()
+        self.wait_text(p, '#weekScheduleSummary', 'Новая тема')
+        self.assertEqual(len(self.stored(p)['weekSchedules']), 1)
+        self.assertEqual(self.stored(p)['weekSchedules'][0]['events'], [])
+        self.assertTrue(p.evaluate('() => Boolean(normalizeIncomingState(state).weekSchedules.length)'))
+        self.assertTrue(p.evaluate('''() => {
+            try { normalizeIncomingState({...state, weekSchedules: [null]}); }
+            catch { return true; }
+            return false;
+        }'''))
+        self.assertFalse(self.errors, self.errors)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

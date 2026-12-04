@@ -12,8 +12,8 @@ firebase.initializeApp({
 
 firebase.messaging();
 
-const CACHE_NAME = 'uley-pwa-v9';
-const ASSETS = ['./', './index.html', './app.js', './manifest.json', './icon.jpg'];
+const CACHE_NAME = 'uley-pwa-v10';
+const ASSETS = ['./', './index.html', './app.js?v=11', './week-schedule.js?v=1', './manifest.json', './icon.jpg'];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
