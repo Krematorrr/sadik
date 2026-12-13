@@ -346,6 +346,7 @@ function ensureDataIntegrity(targetState) {
       }
     });
   }
+  reconcileEnglishDates(targetState);
   return targetState;
 }
 
@@ -526,7 +527,7 @@ function getWeekdayName(isoStr, short = false) {
   return short ? WEEKDAY_NAMES_SHORT[d.getDay()] : WEEKDAY_NAMES_FULL[d.getDay()];
 }
 
-function getNextTueThuDate(afterIsoStr) {
+function getNextTueThuDate(afterIsoStr, exceptions = state.exceptions) {
   let d = new Date(afterIsoStr + 'T00:00:00');
   let safety = 0;
   while (safety < 100) {
@@ -534,12 +535,54 @@ function getNextTueThuDate(afterIsoStr) {
     d.setDate(d.getDate() + 1);
     const iso = toISODate(d);
     const day = d.getDay();
-    const isHoliday = state.exceptions[iso] === 'holiday';
+    const isHoliday = exceptions[iso] === 'holiday';
     if ((day === 2 || day === 4) && !isHoliday) {
       return iso;
     }
   }
   return afterIsoStr;
+}
+
+// Сдвигаем только занятую часть расписания. Исходная дата нужна для отмены переноса.
+function reconcileEnglishDates(targetState) {
+  const today = toISODate(new Date());
+  let previousEnd = '';
+  for (const sub of targetState.english.subscriptions) {
+    if (!Array.isArray(sub.lessons)) continue;
+    const lessons = [...sub.lessons].sort((a, b) => a.date.localeCompare(b.date));
+    const reserved = new Set(lessons.filter(l => l.status !== 'planned').map(l => l.date));
+    let end = previousEnd;
+    let shifted = false;
+    let hasReplacement = false;
+    for (const lesson of lessons) {
+      if (lesson.status === 'canceled') continue;
+      if (lesson.status === 'planned' && lesson.date >= today) {
+        const original = lesson.beforeShift || lesson.date;
+        let date = original < today ? lesson.date : original;
+        if ((date <= end && (previousEnd || shifted || lesson.beforeShift)) ||
+            (lesson.beforeShift && reserved.has(date))) {
+          date = getNextTueThuDate(date > end ? date : end, targetState.exceptions);
+          while (reserved.has(date)) {
+            const next = getNextTueThuDate(date, targetState.exceptions);
+            if (next === date) break;
+            date = next;
+          }
+        }
+        if (date !== original) {
+          lesson.beforeShift = original;
+          shifted = true;
+        } else {
+          delete lesson.beforeShift;
+        }
+        lesson.date = date;
+      }
+      if (lesson.date > end) end = lesson.date;
+      if (lesson.replacementFor || lesson.note?.startsWith('Добавлено взамен пропуска')) {
+        hasReplacement = true;
+      }
+    }
+    previousEnd = shifted || hasReplacement ? end : '';
+  }
 }
 
 function enrichEnglishSubscriptions() {
@@ -721,6 +764,7 @@ function toggleEngLessonCancel(subId, lessonId) {
       sub.lessons.push({
         id: Date.now() + Math.floor(Math.random() * 1000),
         date: nextDate,
+        replacementFor: lesson.id,
         status: 'planned',
         isPaid: wasPaid,
         note: wasPaid ? 'Добавлено взамен пропуска (оплата перенесена)' : 'Добавлено взамен пропуска'
@@ -732,7 +776,12 @@ function toggleEngLessonCancel(subId, lessonId) {
 
     const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
     if (activeLessons.length > targetCount) {
-      const lastAddedIdx = sub.lessons.map(l => (l.note || '').includes('Добавлено взамен')).lastIndexOf(true);
+      let lastAddedIdx = sub.lessons.findIndex(l => l.replacementFor === lesson.id);
+      if (lastAddedIdx === -1) {
+        lastAddedIdx = sub.lessons.findLastIndex(l =>
+          !l.replacementFor && l.status === 'planned' && l.note?.startsWith('Добавлено взамен пропуска')
+        );
+      }
       if (lastAddedIdx !== -1) {
         const removed = sub.lessons.splice(lastAddedIdx, 1)[0];
         if (removed && removed.isPaid) lesson.isPaid = true;
@@ -763,6 +812,7 @@ function changeEngLessonDate(subId, lessonId, newDate) {
   if (!sub) return;
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (lesson) {
+    delete lesson.beforeShift;
     lesson.date = newDate;
     saveState();
   }
@@ -2174,6 +2224,7 @@ function normalizeIncomingState(raw) {
       sub.lessons.forEach((lesson, j) => {
         const label = name + ', урок №' + (j + 1);
         check(record(lesson) && date(lesson.date) &&
+          (lesson.beforeShift === undefined || date(lesson.beforeShift)) &&
           ['planned', 'attended', 'canceled', 'unvisited_override'].includes(lesson.status) &&
           optionalBool(lesson.isPaid) && (lesson.note === undefined || typeof lesson.note === 'string'), label);
         lesson.id = id(lesson.id, label);
