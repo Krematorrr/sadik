@@ -962,6 +962,7 @@ function openEditExpenseModal(id) {
   const exp = state.extraExpenses.find(e => e.id === id);
   if (!exp) return;
 
+  if (exp.saturday) return openSaturday(exp.date);
   editingExpenseId = id;
   document.getElementById('editExpDate').value = exp.date;
   document.getElementById('editExpNote').value = exp.note;
@@ -1572,13 +1573,13 @@ function drawExpensesChart(subStats, engStats) {
 // =========================================================================
 // 7. ЛОГИКА ДЕТСКОГО САДА И КАЛЕНДАРЯ
 // =========================================================================
-function calculateSchedule() {
-  const totalSubscriptions = state.subscriptions.length;
-  let currentValDate = new Date(state.startDate + 'T00:00:00');
+function calculateSchedule(data = state) {
+  const totalSubscriptions = data.subscriptions.length;
+  let currentValDate = new Date(data.startDate + 'T00:00:00');
   let currentSubIndex = 0;
   let attendedInCurrentSub = 0;
 
-  const subStats = state.subscriptions.map((sub, idx) => ({
+  const subStats = data.subscriptions.map((sub, idx) => ({
     ...sub, index: idx + 1, startDate: null, endDate: null, attendedCount: 0, completedCount: 0,
     missedCount: 0, missedDates: [], holidayDates: [], attendedDates: [], remainingVisits: 0, remainingAfterToday: 0, isPast: false
   }));
@@ -1590,8 +1591,8 @@ function calculateSchedule() {
     safetyCounter++;
     const iso = toISODate(currentValDate);
     const dayOfWeek = currentValDate.getDay();
-    const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
-    const exception = state.exceptions[iso];
+    const exception = data.exceptions[iso];
+    const isWeekend = dayOfWeek === 0 || (dayOfWeek === 6 && exception !== 'saturday');
 
     let status = 'attended';
     if (isWeekend) status = 'weekend';
@@ -1605,7 +1606,8 @@ function calculateSchedule() {
     }
 
     dayMap[iso] = {
-      date: iso, status, subIndex: (!isWeekend && status !== 'holiday') ? (currentSubIndex + 1) : null,
+      date: iso, status, availablePeriod: currentSubIndex + 1,
+      subIndex: (!isWeekend && status !== 'holiday') ? (currentSubIndex + 1) : null,
       dayNumberInSub: null, isSubStart: false, isSubEnd: false, isCompletedVisit: false
     };
 
@@ -1623,12 +1625,12 @@ function calculateSchedule() {
       } else {
         activeSub.remainingVisits++;
         // Keep the renewal reminder tied to dates strictly after today.
-        if (iso > state.simulatedToday) activeSub.remainingAfterToday++;
+        if (iso > data.simulatedToday) activeSub.remainingAfterToday++;
       }
 
       activeSub.endDate = iso;
 
-      if (attendedInCurrentSub === state.daysPerSub) {
+      if (attendedInCurrentSub === data.daysPerSub) {
         dayMap[iso].isSubEnd = true;
         currentSubIndex++;
         attendedInCurrentSub = 0;
@@ -1645,7 +1647,7 @@ function calculateSchedule() {
   }
 
   subStats.forEach(sub => {
-    sub.isPast = (sub.endDate && sub.endDate < state.simulatedToday);
+    sub.isPast = (sub.endDate && sub.endDate < data.simulatedToday);
   });
 
   return { subStats, dayMap, lastCalculatedDate: toISODate(currentValDate) };
@@ -1674,10 +1676,97 @@ function shiftWorkingDays(isoDate, offset) {
   return toISODate(d);
 }
 
+function saturdayExpense(iso) {
+  return state.extraExpenses.find(e => e.saturday === true && e.date === iso);
+}
+
+function openSaturday(iso) {
+  const form = document.getElementById('saturdayForm');
+  form.reset();
+  form.dataset.date = iso;
+  const expense = saturdayExpense(iso);
+  const full = state.exceptions[iso] === 'saturday';
+  const info = calculateSchedule().dayMap[iso];
+  const period = info?.availablePeriod;
+  document.getElementById('saturdayTitle').textContent = 'Суббота, ' + formatHumanDate(iso);
+  document.getElementById('saturdayPeriod').textContent = period
+    ? 'Списать 1 день из периода №' + period
+    : 'Для списания добавьте следующий период';
+  form.querySelector('[value="full"]').disabled = !period;
+  form.elements.visit.value = expense ? 'hourly' : full ? 'full' : '';
+  form.elements.hours.value = expense?.hours ?? '';
+  form.elements.price.value = expense?.rate ?? expense?.amount ?? '';
+  document.getElementById('saturdayRemove').hidden = !full && !expense;
+  updateSaturdayForm();
+  document.getElementById('saturdayDialog').showModal();
+}
+
+function saturdayAmount(form) {
+  const hours = form.elements.hours.valueAsNumber || 1;
+  return Math.round(hours * form.elements.price.valueAsNumber * 100) / 100;
+}
+
+function updateSaturdayForm() {
+  const form = document.getElementById('saturdayForm');
+  const mode = form.elements.visit.value;
+  const fields = document.getElementById('saturdayPrice');
+  fields.hidden = fields.disabled = mode !== 'hourly';
+  document.getElementById('saturdayRateLabel').textContent = form.elements.hours.value
+    ? 'Стоимость часа, ₽' : 'Стоимость посещения, ₽';
+  const amount = saturdayAmount(form);
+  const valid = Number.isSafeInteger(Math.round(amount * 100)) && amount > 0;
+  document.getElementById('saturdayTotal').textContent = valid
+    ? 'Итого ' + amount.toLocaleString('ru-RU') + ' ₽' : '';
+  document.getElementById('saturdaySave').disabled = !mode || (mode === 'hourly' && !valid);
+}
+
+function removeSaturday() {
+  if (confirm('Убрать субботнее посещение и связанный с ним расход или списание дня?')) {
+    saveSaturday(null);
+  }
+}
+
+function saveSaturday(event) {
+  event?.preventDefault();
+  const form = document.getElementById('saturdayForm');
+  const iso = form.dataset.date;
+  const mode = event ? form.elements.visit.value : 'remove';
+  const next = structuredClone(state);
+  const expense = saturdayExpense(iso);
+  if (expense) next.extraExpenses = next.extraExpenses.filter(e => e.id !== expense.id);
+  if (next.exceptions[iso] === 'saturday') delete next.exceptions[iso];
+
+  if (mode === 'full') {
+    if (!calculateSchedule().dayMap[iso]) return;
+    next.exceptions[iso] = 'saturday';
+    const schedule = calculateSchedule(next);
+    if (Object.keys(next.exceptions).some(date => next.exceptions[date] === 'saturday' &&
+        date >= iso && !schedule.dayMap[date])) {
+      alert('Для всех выбранных суббот не хватает дней. Добавьте следующий период.');
+      return;
+    }
+  } else if (mode === 'hourly') {
+    const hours = form.elements.hours.valueAsNumber;
+    const rate = form.elements.price.valueAsNumber;
+    const amount = saturdayAmount(form);
+    if (!form.reportValidity() || !Number.isFinite(amount) || amount <= 0) return;
+    let id = expense?.id ?? Date.now();
+    while (next.extraExpenses.some(e => e.id === id)) id++;
+    next.extraExpenses.push({
+      id, date: iso, amount, saturday: true,
+      ...(hours ? { hours, rate } : {}),
+      note: hours ? `Сад в субботу · ${hours} ч × ${rate} ₽` : 'Сад в субботу · почасовая оплата'
+    });
+    next.extraExpenses.sort((a, b) => b.date.localeCompare(a.date));
+  }
+  if (saveState(next)) document.getElementById('saturdayDialog').close();
+}
+
 function toggleDayStatus(isoDate) {
   if (isoDate < state.startDate) return; // Запрещаем кликать по пустым дням до старта трекера
   const d = new Date(isoDate + 'T00:00:00');
-  if (d.getDay() === 0 || d.getDay() === 6) return;
+  if (d.getDay() === 6) return openSaturday(isoDate);
+  if (d.getDay() === 0) return;
 
   const { subStats } = calculateSchedule();
   const activeSub = subStats.find(s => !s.isPast);
@@ -2201,13 +2290,26 @@ function normalizeIncomingState(raw) {
   check(next.defaultPrice === undefined || money(next.defaultPrice), 'цена сада');
   if (next.exceptions !== undefined) {
     check(record(next.exceptions) && Object.entries(next.exceptions).every(([d, type]) =>
-      date(d) && ['holiday', 'missed', 'attended'].includes(type)), 'календарь исключений');
+      date(d) && (['holiday', 'missed', 'attended'].includes(type) ||
+        (type === 'saturday' && new Date(d + 'T00:00:00').getDay() === 6))), 'календарь исключений');
   }
   if (next.extraExpenses !== undefined) {
     check(Array.isArray(next.extraExpenses), 'дополнительные расходы');
+    const saturdayDates = new Set();
     next.extraExpenses.forEach((item, i) => {
       const name = 'расход №' + (i + 1);
       check(record(item) && date(item.date) && money(item.amount) && (item.note === undefined || typeof item.note === 'string'), name);
+      if (item.saturday !== undefined) {
+        check(item.saturday === true && new Date(item.date + 'T00:00:00').getDay() === 6 &&
+          !saturdayDates.has(item.date) && next.exceptions?.[item.date] !== 'saturday' &&
+          item.amount > 0, name);
+        if (item.hours !== undefined || item.rate !== undefined) {
+          check(money(item.hours) && item.hours > 0 && item.hours <= 24 &&
+            money(item.rate) && item.rate > 0 &&
+            Math.round(item.hours * item.rate * 100) / 100 === item.amount, name);
+        }
+        saturdayDates.add(item.date);
+      }
       item.id = id(item.id, name);
     });
     unique(next.extraExpenses, 'расходы');
@@ -2976,7 +3078,13 @@ function render() {
           englishPillHtml = `<div class="w-full text-center px-1 py-0.5 rounded bg-blue-600 text-white text-[8px] sm:text-[10px] font-black tracking-tight shadow-sm truncate leading-none">🎓 EN <span class="hidden sm:inline">(${engInfo.lessonNumber}/8)</span></div>`;
         }
 
-        if (isWeekend) {
+        const saturday = dObj.getDay() === 6 && iso >= state.startDate;
+        if (saturday && info?.status !== 'attended') {
+          const expense = saturdayExpense(iso);
+          cellClasses = 'border-dashed border-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 cursor-pointer';
+          const label = expense ? expense.amount.toLocaleString('ru-RU') + ' ₽' : '+';
+          bottomBadgeHtml = `<span class="text-center font-bold text-[10px] sm:text-xs break-words">${label}</span>`;
+        } else if (isWeekend && !saturday) {
           cellClasses = 'bg-slate-100/80 dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-400 dark:text-slate-600 cursor-not-allowed';
         } else if (iso < state.startDate || isSubHidden) {
           cellClasses = 'bg-slate-50 dark:bg-slate-900/40 border-dashed border-slate-200 dark:border-slate-800 text-slate-300 opacity-45';
@@ -3019,10 +3127,10 @@ function render() {
         if (isToday) cellClasses += ' ring-2 ring-amber-500';
 
         weeksHtml += `
-          <div onclick="toggleDayStatus('${iso}')" class="day-card border rounded-lg sm:rounded-xl p-1 sm:p-2 min-h-[64px] sm:min-h-[88px] flex flex-col justify-between select-none overflow-hidden ${cellClasses}">
+          <${saturday ? 'button type="button" aria-label="Суббота, ' + formatHumanDate(iso) + '"' : 'div'} onclick="toggleDayStatus('${iso}')" class="day-card text-left border rounded-lg sm:rounded-xl p-1 sm:p-2 min-h-[64px] sm:min-h-[88px] flex flex-col justify-between select-none overflow-hidden ${cellClasses}">
             <div class="flex justify-between items-start gap-0.5"><span class="font-extrabold text-xs sm:text-sm leading-none ${isToday ? 'bg-amber-500 text-white px-1 py-0.5 rounded' : ''}">${day}</span>${topRightHtml}</div>
             <div class="mt-1 flex flex-col gap-0.5 w-full">${englishPillHtml}${bottomBadgeHtml}</div>
-          </div>
+          </${saturday ? 'button' : 'div'}>
         `;
       });
     });
