@@ -14,7 +14,7 @@
   <!-- Подключаем библиотеку графиков -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script>
-    tailwind.config = {
+    if (window.tailwind) tailwind.config = {
       darkMode: 'class'
     };
     const isDarkInit = localStorage.getItem('uley_theme') === 'dark' || (!('uley_theme' in localStorage) && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -129,6 +129,12 @@
           <!-- ВКЛАДКА 1: ОСНОВНОЙ ДЕТСКИЙ САД                                 -->
           <!-- =============================================================== -->
           <div id="gardenSection" class="space-y-4">
+
+            <section id="todayOverview" class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-4" aria-labelledby="todayHeading">
+              <h2 id="todayHeading" class="font-bold">Сегодня</h2>
+              <p id="todaySummaryDate" class="text-sm text-slate-500 dark:text-slate-400"></p>
+              <dl id="todaySummary" class="mt-2 grid gap-2 text-sm sm:grid-cols-2"></dl>
+            </section>
 
             <section id="weekSchedule" class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-4" aria-labelledby="weekScheduleHeading">
               <div class="flex flex-wrap items-center justify-between gap-2">
@@ -666,15 +672,8 @@
         </div>
       </div>
 
-      <div class="border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2 bg-slate-50 dark:bg-slate-800/50">
-        <h4 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">2. Напоминания в Календарь телефона (.ics)</h4>
-        <button onclick="downloadICSReminders()" class="w-full py-2 bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 text-white text-xs font-bold rounded-xl transition">
-          📅 Скачать файл напоминаний (.ics)
-        </button>
-      </div>
-
       <div class="border border-slate-200 dark:border-slate-800 rounded-xl p-3.5 space-y-2.5">
-        <h4 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">3. Настройки Telegram-бота</h4>
+        <h4 class="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">2. Настройки Telegram-бота</h4>
         <div class="space-y-2 text-xs">
           <div>
             <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-0.5">Bot Token:</label>
@@ -697,6 +696,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
   <script src="./week-schedule.js?v=1" defer></script>
-  <script src="./app.js?v=12" defer></script>
+  <script src="./app.js?v=13" defer></script>
 </body>
 </html>

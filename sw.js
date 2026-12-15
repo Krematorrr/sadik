@@ -12,37 +12,57 @@ firebase.initializeApp({
 
 firebase.messaging();
 
-const CACHE_NAME = 'uley-pwa-v11';
-const ASSETS = ['./', './index.html', './app.js?v=12', './week-schedule.js?v=1', './manifest.json', './icon.jpg'];
+const CACHE_NAME = 'uley-pwa-v12';
+const SHELL = ['./index.html', './app.js?v=13', './week-schedule.js?v=1', './manifest.json', './icon.jpg'];
+const CDN = new Set(['https://cdn.tailwindcss.com/', 'https://cdn.jsdelivr.net/npm/chart.js']);
+const scopeUrl = path => new URL(path, self.registration.scope).href;
+const SHELL_URLS = new Set(SHELL.map(scopeUrl));
 
-self.addEventListener('install', (event) => {
-  self.skipWaiting();
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
-  );
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(SHELL.map(path => new Request(scopeUrl(path), {cache: 'reload'})));
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try {
+      await Promise.allSettled([...CDN].map(async url => {
+        const request = new Request(url, {mode: 'no-cors', cache: 'reload'});
+        const response = await fetch(request, {signal: controller.signal});
+        if (response.ok || response.type === 'opaque') await cache.put(request, response);
+      }));
+    } finally {
+      clearTimeout(timeout);
+    }
+    await self.skipWaiting();
+  })());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.map((k) => (k !== CACHE_NAME ? caches.delete(k) : null)))
-    ).then(() => self.clients.claim())
-  );
+self.addEventListener('activate', event => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys
+    .filter(key => key.startsWith('uley-pwa-') && key !== CACHE_NAME)
+    .map(key => caches.delete(key)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', event => {
-  // Игнорируем запросы к внешним API (Telegram, JSONBin, Firebase)
-  if (
-    event.request.url.includes('api.telegram.org') ||
-    event.request.url.includes('api.jsonbin.io') ||
-    event.request.url.includes('googleapis.com')
-  ) {
-    return;
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  if (request.mode === 'navigate' && request.url.startsWith(self.registration.scope)) {
+    event.respondWith(fetch(request).catch(async () => {
+      const cache = await caches.open(CACHE_NAME);
+      return (await cache.match(scopeUrl('./index.html'))) || Response.error();
+    }));
+  } else if (SHELL_URLS.has(request.url) || CDN.has(request.url)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+      const response = await fetch(request);
+      if ((response.ok || response.type === 'opaque') && CDN.has(request.url)) {
+        try { await cache.put(request, response.clone()); } catch (_) { /* online use still works */ }
+      }
+      return response;
+    })());
   }
-  
-  event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
-  );
 });
 
 // Обработка клика по Push-уведомлению

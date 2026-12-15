@@ -21,9 +21,13 @@ const FIREBASE_CONFIG = {
 };
 
 let fcmMessaging = null;
-if (typeof firebase !== 'undefined') {
-  if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
-  fcmMessaging = firebase.messaging();
+if (typeof firebase !== 'undefined' && typeof firebase.messaging === 'function') {
+  try {
+    if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
+    fcmMessaging = firebase.messaging();
+  } catch (error) {
+    console.warn('Системные уведомления недоступны', error);
+  }
 }
 
 let disableAlerts = true; // Блокируем отправку уведомлений до загрузки облака
@@ -939,9 +943,9 @@ function closeExtraExpensesModal() {
 function addExtraExpense() {
   const date = document.getElementById('newExpDate').value || state.simulatedToday;
   const note = document.getElementById('newExpNote').value.trim();
-  const amount = Number(document.getElementById('newExpAmount').value) || 0;
+  const amount = Number(document.getElementById('newExpAmount').value);
 
-  if (amount <= 0) {
+  if (!Number.isFinite(amount) || amount <= 0) {
     alert('Пожалуйста, введите сумму больше нуля.');
     return;
   }
@@ -982,9 +986,14 @@ function saveEditedExpense() {
   if (!editingExpenseId) return;
   const exp = state.extraExpenses.find(e => e.id === editingExpenseId);
   if (exp) {
+    const amount = Number(document.getElementById('editExpAmount').value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      alert('Пожалуйста, введите сумму больше нуля.');
+      return;
+    }
     exp.date = document.getElementById('editExpDate').value || state.simulatedToday;
     exp.note = document.getElementById('editExpNote').value.trim();
-    exp.amount = Number(document.getElementById('editExpAmount').value) || 0;
+    exp.amount = amount;
 
     state.extraExpenses.sort((a, b) => b.date.localeCompare(a.date));
     saveState();
@@ -2712,43 +2721,50 @@ function sendTestTelegramMessage() {
   sendTelegramText(msg, false);
 }
 
-function downloadICSReminders() {
-  const { subStats } = calculateSchedule();
-  const engStats = enrichEnglishSubscriptions();
-  let icsLines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Uley Tracker PRO//RU', 'CALSCALE:GREGORIAN'];
-  subStats.filter(s => !s.isPast).forEach(sub => {
-    getAlertDatesForSub(sub).forEach(m => {
-      const cleanDate = m.date.replace(/-/g, '');
-      icsLines.push(
-        'BEGIN:VEVENT', `UID:kg-${sub.index}-${m.daysLeft}-${cleanDate}@local`,
-        `DTSTAMP:${cleanDate}T060000Z`, `DTSTART;VALUE=DATE:${cleanDate}`,
-        `SUMMARY:🐝 Детский сад «Улей»: осталось ${m.daysLeft} раб. дн. (Период #${sub.index})`,
-        'BEGIN:VALARM', 'TRIGGER:PT9H', 'ACTION:DISPLAY', 'DESCRIPTION:Оплата сада', 'END:VALARM', 'END:VEVENT'
-      );
-    });
-  });
-  engStats.forEach(es => {
-    if (es.endDate) {
-      const cleanDate = es.endDate.replace(/-/g, '');
-      icsLines.push(
-        'BEGIN:VEVENT', `UID:eng-${es.index}-${cleanDate}@local`,
-        `DTSTAMP:${cleanDate}T060000Z`, `DTSTART;VALUE=DATE:${cleanDate}`,
-        `SUMMARY:🎓 Английский «Улей»: сегодня 8-е заключительное занятие (Абонемент #${es.index})`,
-        'BEGIN:VALARM', 'TRIGGER:PT9H', 'ACTION:DISPLAY', 'DESCRIPTION:Оплата английского', 'END:VALARM', 'END:VEVENT'
-      );
-    }
-  });
-  icsLines.push('END:VCALENDAR');
-  const blob = new Blob([icsLines.join('\r\n')], { type: 'text/calendar;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'uley-reminders.ics';
-  a.click();
-}
-
 // =========================================================================
 // 9. ГЛАВНЫЙ РЕНДЕР ИНТЕРФЕЙСА
 // =========================================================================
+function renderTodaySummary(subStats, engStats, dayMap) {
+  const date = state.simulatedToday;
+  const day = dayMap[date];
+  const active = s => s.startDate && s.endDate && s.startDate <= date && date <= s.endDate;
+  const garden = subStats.find(active);
+  const gardenStatus = saturdayExpense(date) ? 'Почасовое посещение' : ({
+    attended: day?.isCompletedVisit ? 'Посещено' : 'Запланировано',
+    missed: 'Пропуск', holiday: 'Выходной', weekend: 'Без посещения'
+  })[day?.status] || 'Нет записи';
+  const lessons = engStats.flatMap(s => s.enrichedLessons).filter(l => l.date === date);
+  const lesson = lessons.find(l => l.status !== 'canceled');
+  const english = engStats.find(active);
+  const trip = (state.weekSchedules || []).flatMap(w => w.events)
+    .filter(e => e.kind === 'trip' && !e.cancelled && e.date >= date)
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99:99').localeCompare(b.time || '99:99'))[0];
+  const nextGarden = subStats.find(s => !s.isPaid && s.startDate && s.endDate >= date);
+  const nextEnglish = engStats.find(s => s.remainingToPay > 0 && s.startDate && s.endDate >= date);
+  const payment = (s, amount) => s
+    ? amount.toLocaleString('ru-RU') + ' ₽' + (s.startDate <= date
+      ? ' · текущий период' : ' · новый период с ' + formatShortDate(s.startDate))
+    : 'Нет в текущем плане';
+  document.getElementById('todaySummaryDate').textContent = formatHumanDate(date);
+  const rows = [
+    ['Сад', gardenStatus + (garden ? ' · остаток после сегодня: ' + garden.remainingAfterToday + ' дн.' : '')],
+    ['Английский', (lesson ? '09:30 · ' + (lesson.effectiveCompleted ? 'Проведено' : 'Запланировано')
+      : lessons.length ? 'Сегодня отменён' : 'Сегодня нет занятия') + (english ? ' · остаток: ' + english.remainingCount + ' зан.' : '')],
+    ['Ближайшая поездка', trip ? formatShortDate(trip.date) + (trip.time ? ' в ' + trip.time : '') + ' · ' + trip.title : 'Нет в загруженных расписаниях'],
+    ['Ближайшая оплата сада', payment(nextGarden, nextGarden?.price)],
+    ['Ближайшая оплата английского', payment(nextEnglish, nextEnglish?.remainingToPay)]
+  ];
+  document.getElementById('todaySummary').replaceChildren(...rows.map(([label, value]) => {
+    const row = document.createElement('div'), term = document.createElement('dt'), detail = document.createElement('dd');
+    term.className = 'text-slate-500 dark:text-slate-400';
+    detail.className = 'font-semibold';
+    term.textContent = label;
+    detail.textContent = value;
+    row.append(term, detail);
+    return row;
+  }));
+}
+
 function render() {
   renderWeekSchedule();
   document.getElementById('basePriceInput').value = state.defaultPrice;
@@ -2764,6 +2780,7 @@ function render() {
 
   const { subStats, dayMap, lastCalculatedDate } = calculateSchedule();
   const engStats = enrichEnglishSubscriptions();
+  renderTodaySummary(subStats, engStats, dayMap);
 
   // Находим активный абонемент сада (восстановили потерянную переменную)
   const currentGardenSub = subStats.find(s => !s.isPast) || subStats[subStats.length - 1];
