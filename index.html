@@ -480,6 +480,37 @@
     </div>
   </div>
 
+  <dialog id="saturdayDialog" aria-labelledby="saturdayTitle" class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 backdrop:bg-slate-950/60 shadow-xl">
+    <form id="saturdayForm" onsubmit="saveSaturday(event)" class="space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 id="saturdayTitle" class="font-black text-lg"></h3>
+        <button type="button" aria-label="Закрыть" onclick="this.closest('dialog').close()" class="text-xl w-9 h-9 rounded-full bg-slate-100 dark:bg-slate-800">×</button>
+      </div>
+      <fieldset class="space-y-2 text-sm" onchange="updateSaturdayForm()">
+        <legend class="sr-only">Как учесть посещение</legend>
+        <label class="flex gap-3 items-center border dark:border-slate-700 rounded-xl p-3 cursor-pointer">
+          <input type="radio" name="visit" value="full" required class="accent-indigo-600">
+          <span><b>Полный день</b><small id="saturdayPeriod" class="block text-slate-500 dark:text-slate-400"></small></span>
+        </label>
+        <label class="flex gap-3 items-center border dark:border-slate-700 rounded-xl p-3 cursor-pointer">
+          <input type="radio" name="visit" value="hourly" class="accent-indigo-600">
+          <span><b>Почасовая оплата</b><small class="block text-slate-500 dark:text-slate-400">Отдельный расход без списания дня</small></span>
+        </label>
+      </fieldset>
+      <fieldset id="saturdayPrice" hidden oninput="updateSaturdayForm()" class="space-y-3 text-sm">
+        <label class="block">Продолжительность, ч
+          <input name="hours" type="number" inputmode="decimal" min="0.01" max="24" step="0.01" placeholder="Можно оставить пустым" class="mt-1 w-full rounded-xl p-3 bg-slate-100 dark:bg-slate-800">
+        </label>
+        <label class="block"><span id="saturdayRateLabel"></span>
+          <input name="price" type="number" inputmode="decimal" min="0.01" step="0.01" required class="mt-1 w-full rounded-xl p-3 bg-slate-100 dark:bg-slate-800">
+        </label>
+        <output id="saturdayTotal" class="block font-bold text-indigo-600 dark:text-indigo-300"></output>
+      </fieldset>
+      <button class="w-full rounded-xl py-3 bg-indigo-600 text-white font-bold disabled:opacity-40" id="saturdaySave">Сохранить</button>
+      <button type="button" id="saturdayRemove" onclick="removeSaturday()" class="w-full text-rose-600 dark:text-rose-400 font-bold text-sm">Убрать посещение</button>
+    </form>
+  </dialog>
+
   <!-- 3. МОДАЛЬНОЕ ОКНО: БЫСТРОЕ ДОБАВЛЕНИЕ ДОП. РАСХОДА -->
   <div id="extraExpensesModal" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm hidden items-end sm:items-center justify-center p-0 sm:p-3 z-50">
     <div class="bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl w-full max-w-sm p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800">
@@ -666,6 +697,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
   <script src="./week-schedule.js?v=1" defer></script>
-  <script src="./app.js?v=11" defer></script>
+  <script src="./app.js?v=12" defer></script>
 </body>
 </html>
