@@ -40,6 +40,66 @@ function toISODate(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function roundMoney(amount) {
+  return Math.round((amount + Number.EPSILON) * 100) / 100;
+}
+
+function hasDatedPayment(record) {
+  return record.isPaid === true && typeof record.paidOn === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(record.paidOn) &&
+    toISODate(new Date(record.paidOn + 'T12:00:00')) === record.paidOn &&
+    Number.isFinite(record.paymentAmount) && record.paymentAmount >= 0;
+}
+
+function markPaidRecord(record, paid, amount) {
+  const wasPaid = record.isPaid === true;
+  record.isPaid = paid;
+  if (!paid) {
+    delete record.paidOn;
+    delete record.paymentAmount;
+  } else if (!wasPaid) {
+    record.paidOn = toISODate(new Date());
+    record.paymentAmount = roundMoney(Math.max(0, Number(amount) || 0));
+  }
+}
+
+function copyPaidRecord(from, to) {
+  markPaidRecord(to, false, 0);
+  to.isPaid = from.isPaid === true;
+  if (hasDatedPayment(from)) {
+    to.paidOn = from.paidOn;
+    to.paymentAmount = from.paymentAmount;
+  }
+}
+
+function englishPaymentAmounts(sub, targetCount) {
+  const price = sub.price || 5600;
+  const active = sub.lessons.filter(l => l.status !== 'canceled');
+  const marked = active.filter(l => l.isPaid);
+  const dated = sub.lessons.filter(hasDatedPayment);
+  const snapshots = dated.reduce((total, lesson) => total + lesson.paymentAmount, 0);
+  const oldCount = marked.filter(l => !hasDatedPayment(l)).length;
+  const fullyMarked = active.length > 0 && marked.length === active.length;
+  const legacyDue = Math.max(0, roundMoney(price - snapshots));
+  const undated = oldCount
+    ? (fullyMarked ? legacyDue : Math.min(legacyDue, oldCount * Math.round(price / targetCount)))
+    : 0;
+  return {active, marked, fullyMarked, paidAmount: roundMoney(snapshots + undated)};
+}
+
+function markEnglishLessonPaid(sub, lesson, paid) {
+  if (!paid || lesson.isPaid) {
+    markPaidRecord(lesson, paid, 0);
+    return;
+  }
+  const targetCount = state.english.lessonsPerSub || 8;
+  const {active, marked, paidAmount} = englishPaymentAmounts(sub, targetCount);
+  const price = sub.price || 5600;
+  const remaining = Math.max(0, roundMoney(price - paidAmount));
+  const unit = roundMoney(price / targetCount);
+  markPaidRecord(lesson, true, marked.length + 1 === active.length ? remaining : Math.min(unit, remaining));
+}
+
 function formatHumanDate(isoStr) {
   if (!isoStr) return '—';
   const [y, m, d] = isoStr.split('-');
@@ -64,17 +124,8 @@ function escapeHtml(str) {
 
 // --- ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ АНАЛИТИКИ ---
 let analYear = new Date().getFullYear(), analMonth = new Date().getMonth();
-let analFilter = 'all', analPeriodType = 'sub', analSubIndex = null, analEngSubIndex = null;
-
-let analCustomStart = null, analCustomEnd = null;
+let analFilter = 'all', analPeriodType = 'month';
 let cachedSubStats = [], cachedEngStats = [], cachedCurrentSub = null;
-
-function changeAnalyticMonth(offset) { const d = new Date(analYear, analMonth + offset, 1); analYear = d.getFullYear(); analMonth = d.getMonth(); render(); }
-function changeAnalyticYear(offset) { analYear += offset; render(); }
-function changeAnalyticPeriodType(type) { analPeriodType = type; render(); }
-function changeAnalyticSub(idx) { analSubIndex = Number(idx); render(); }
-function changeAnalyticEngSub(idx) { analEngSubIndex = Number(idx); render(); }
-function changeAnalyticFilter(val) { analFilter = val; render(); }
 
 function changeAnalyticMonth(offset) {
   const d = new Date(analYear, analMonth + offset, 1);
@@ -90,12 +141,6 @@ function changeAnalyticYear(offset) {
 
 function changeAnalyticPeriodType(type) {
   analPeriodType = type;
-  render();
-}
-
-function changeAnalyticCustomDates(start, end) {
-  if (start) analCustomStart = start;
-  if (end) analCustomEnd = end;
   render();
 }
 
@@ -329,6 +374,10 @@ function ensureDataIntegrity(targetState) {
         while (usedIds.has(sub.id)) sub.id++;
       }
       usedIds.add(sub.id);
+      if (!hasDatedPayment(sub)) {
+        delete sub.paidOn;
+        delete sub.paymentAmount;
+      }
     });
   }
 
@@ -345,6 +394,10 @@ function ensureDataIntegrity(targetState) {
         sub.lessons.forEach(l => {
           if (typeof l.isPaid !== 'boolean') {
             l.isPaid = Boolean(sub.isPaid && l.status !== 'canceled');
+          }
+          if (!hasDatedPayment(l)) {
+            delete l.paidOn;
+            delete l.paymentAmount;
           }
         });
       }
@@ -599,7 +652,7 @@ function enrichEnglishSubscriptions() {
     let canceledCount = 0;
     let activeDates = [];
 
-    const unitPrice = Math.round((sub.price || 5600) / targetCount);
+    const unitPrice = roundMoney((sub.price || 5600) / targetCount);
 
     const enrichedLessons = orderedLessons.map(lesson => {
       const effectiveCompleted = isEnglishLessonCompleted(lesson);
@@ -621,9 +674,9 @@ function enrichEnglishSubscriptions() {
     const remainingCount = Math.max(0, targetCount - attendedCount);
 
     const totalSubPrice = sub.price || 5600;
-    const isFullyPaid = paidLessonsCount >= activeNumber && activeNumber > 0;
-    const paidAmount = isFullyPaid ? totalSubPrice : Math.min(totalSubPrice, paidLessonsCount * unitPrice);
-    const remainingToPay = Math.max(0, totalSubPrice - paidAmount);
+    const {paidAmount} = englishPaymentAmounts(sub, targetCount);
+    const remainingToPay = Math.max(0, roundMoney(totalSubPrice - paidAmount));
+    const isFullyPaid = remainingToPay === 0 && paidLessonsCount >= activeNumber && activeNumber > 0;
 
     const isPast = (remainingCount === 0) && endDate && (endDate < state.simulatedToday);
 
@@ -727,7 +780,7 @@ function toggleEngLessonPaid(subId, lessonId) {
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (!lesson || lesson.status === 'canceled') return;
 
-  lesson.isPaid = !lesson.isPaid;
+  markEnglishLessonPaid(sub, lesson, !lesson.isPaid);
   const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
   sub.isPaid = activeLessons.length > 0 && activeLessons.every(l => l.isPaid);
   saveState();
@@ -741,7 +794,7 @@ function toggleEngSubPaidAll(subId) {
   const nextState = !allPaid;
 
   sub.lessons.forEach(l => {
-    if (l.status !== 'canceled') l.isPaid = nextState;
+    if (l.status !== 'canceled') markEnglishLessonPaid(sub, l, nextState);
   });
   sub.isPaid = nextState;
   saveState();
@@ -756,9 +809,10 @@ function toggleEngLessonCancel(subId, lessonId) {
   const targetCount = state.english.lessonsPerSub || 8;
 
   if (lesson.status !== 'canceled') {
+    const priorPayment = {...lesson};
     const wasPaid = Boolean(lesson.isPaid);
     lesson.status = 'canceled';
-    lesson.isPaid = false;
+    markPaidRecord(lesson, false, 0);
     if (!lesson.note) lesson.note = 'Перенос (+1 занятие)';
 
     const activeCount = sub.lessons.filter(l => l.status !== 'canceled').length;
@@ -773,6 +827,10 @@ function toggleEngLessonCancel(subId, lessonId) {
         isPaid: wasPaid,
         note: wasPaid ? 'Добавлено взамен пропуска (оплата перенесена)' : 'Добавлено взамен пропуска'
       });
+      copyPaidRecord(priorPayment, sub.lessons.at(-1));
+    } else if (hasDatedPayment(priorPayment)) {
+      // A paid visit without a replacement still represents money already paid.
+      copyPaidRecord(priorPayment, lesson);
     }
   } else {
     lesson.status = lesson.date < state.simulatedToday ? 'attended' : 'planned';
@@ -788,7 +846,7 @@ function toggleEngLessonCancel(subId, lessonId) {
       }
       if (lastAddedIdx !== -1) {
         const removed = sub.lessons.splice(lastAddedIdx, 1)[0];
-        if (removed && removed.isPaid) lesson.isPaid = true;
+        if (removed?.isPaid) copyPaidRecord(removed, lesson);
       }
     }
   }
@@ -879,11 +937,15 @@ function appendEnglishSubscription(isPaid) {
       id: Date.now() + i,
       date: curDate,
       status: 'planned',
-      isPaid,
+      isPaid: false,
       note: ''
     });
   }
 
+  if (isPaid) {
+    const draft = {price: state.english.defaultPrice || 5600, lessons: newLessons};
+    newLessons.forEach(l => markEnglishLessonPaid(draft, l, true));
+  }
   subs.push({
     id: nextId,
     price: state.english.defaultPrice || 5600,
@@ -1014,569 +1076,69 @@ function deleteExpenseFromEdit() {
 // 6. АНАЛИТИКА И ФИНАНСЫ (КОНТЕКСТНЫЙ УЧЕТ + DUAL PROGRESS)
 // =========================================================================
 function renderAnalytics(subStats, engStats, dayMap) {
-  const container = document.getElementById('analyticsContainer');
-  if (!container) return;
-
-  // Инициализация активных индексов по умолчанию
-  if (analSubIndex === null && subStats.length > 0) {
-    const activeSub = subStats.find(s => !s.isPast) || subStats[subStats.length - 1];
-    analSubIndex = activeSub.index;
+  const el = document.getElementById('analyticsContainer');
+  if (!el) return;
+  const today = state.simulatedToday;
+  const anchor = new Date(analYear, analMonth, 1);
+  const year = String(analYear);
+  const month = `${year}-${String(analMonth + 1).padStart(2, '0')}`;
+  const inPeriod = date => !!date && (analPeriodType === 'all' ||
+    date.startsWith(analPeriodType === 'year' ? year + '-' : month + '-'));
+  const showGarden = analFilter !== 'english', showEnglish = analFilter !== 'garden';
+  const money = n => `${n.toLocaleString('ru-RU', {maximumFractionDigits: 2})} ₽`;
+  const sum = (items, prop) => items.reduce((total, x) => total + x[prop], 0);
+  const transactions = [];
+  let oldGarden = 0, oldEnglish = 0;
+  if (showGarden) for (const sub of subStats.filter(s => s.isPaid)) {
+    if (sub.paidOn) transactions.push({date: sub.paidOn, amount: sub.paymentAmount, kind: 'Сад'});
+    else oldGarden += sub.price;
   }
-  if (analEngSubIndex === null && engStats.length > 0) {
-    const activeEng = engStats.find(s => s.remainingCount > 0) || engStats[engStats.length - 1];
-    analEngSubIndex = activeEng.index;
+  if (showEnglish) for (const sub of engStats) {
+    const datedLessons = sub.enrichedLessons.filter(l => l.isPaid && l.paidOn);
+    for (const lesson of datedLessons) transactions.push({date: lesson.paidOn, amount: lesson.paymentAmount, kind: 'Английский'});
+    oldEnglish += Math.max(0, sub.paidAmount - sum(datedLessons, 'paymentAmount'));
   }
-
-  let dateStart = '2000-01-01', dateEnd = '2100-12-31', periodLabel = '';
-  const monthNames = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
-
-  // Определение временных границ
-  let targetGardenSub = null;
-  let targetEngSub = null;
-
-  if (analPeriodType === 'sub') {
-    if (analFilter === 'english') {
-      targetEngSub = engStats.find(s => s.index === analEngSubIndex) || engStats[engStats.length - 1];
-      if (targetEngSub) {
-        dateStart = targetEngSub.startDate || '2000-01-01';
-        dateEnd = targetEngSub.endDate || '2100-12-31';
-        periodLabel = `Абонемент #${targetEngSub.index} EN`;
-      }
-    } else {
-      targetGardenSub = subStats.find(s => s.index === analSubIndex) || subStats[subStats.length - 1];
-      if (targetGardenSub) {
-        dateStart = targetGardenSub.startDate || '2000-01-01';
-        dateEnd = targetGardenSub.endDate || '2100-12-31';
-        periodLabel = `Период #${targetGardenSub.index} Сада`;
-      }
-    }
-  } else if (analPeriodType === 'month') { 
-    const lastDay = new Date(analYear, analMonth + 1, 0).getDate(); 
-    dateStart = `${analYear}-${String(analMonth + 1).padStart(2, '0')}-01`; 
-    dateEnd = `${analYear}-${String(analMonth + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`; 
-    periodLabel = `${monthNames[analMonth]} ${analYear}`; 
-  } else if (analPeriodType === 'year') { 
-    dateStart = `${analYear}-01-01`; 
-    dateEnd = `${analYear}-12-31`; 
-    periodLabel = `${analYear} год`; 
-  } else { 
-    periodLabel = 'За всё время'; 
+  const dated = transactions.filter(t => inPeriod(t.date));
+  const extras = showGarden ? (state.extraExpenses || []).filter(e => inPeriod(e.date)) : [];
+  const saturday = extras.filter(e => e.saturday), other = extras.filter(e => !e.saturday);
+  const old = oldGarden + oldEnglish;
+  const outstanding = (showGarden ? sum(subStats.filter(s => !s.isPaid), 'price') : 0) +
+    (showEnglish ? sum(engStats, 'remainingToPay') : 0);
+  const days = Object.values(dayMap).filter(d => d.date <= today && inPeriod(d.date));
+  const lessons = engStats.flatMap(s => s.enrichedLessons).filter(l => l.date <= today && inPeriod(l.date));
+  const active = s => s.startDate && s.endDate && s.startDate <= today && today <= s.endDate;
+  const garden = subStats.find(active);
+  const english = engStats.find(active);
+  const period = analPeriodType === 'month' ? anchor.toLocaleDateString('ru-RU', {month:'long',year:'numeric'}) :
+    analPeriodType === 'year' ? year : 'Всё время';
+  const step = analPeriodType === 'year' ? 'changeAnalyticYear' : 'changeAnalyticMonth';
+  const pair = (key, label, value) => `<div class="flex justify-between gap-2"><dt>${label}</dt><dd data-metric="${key}" class="shrink-0 font-semibold text-right">${value}</dd></div>`;
+  const known = sum(dated, 'amount') + sum(extras, 'amount');
+  const dailyPayments = new Map();
+  for (const t of dated) {
+    const key = t.date + ' · ' + t.kind;
+    dailyPayments.set(key, (dailyPayments.get(key) || 0) + t.amount);
   }
-
-  // Расчет данных Сада
-  const gardenDayPrice = Math.round(state.defaultPrice / state.daysPerSub) || 0;
-  let gardenPaid = 0, gardenDebt = 0, gAttended = 0, gMissed = 0, gHoliday = 0;
-
-  if (analPeriodType === 'sub' && targetGardenSub && analFilter !== 'english') {
-    gardenPaid = targetGardenSub.isPaid ? targetGardenSub.price : 0;
-    gardenDebt = targetGardenSub.isPaid ? 0 : targetGardenSub.price;
-    gAttended = targetGardenSub.completedCount;
-    gMissed = targetGardenSub.missedCount;
-    gHoliday = targetGardenSub.holidayDates ? targetGardenSub.holidayDates.length : 0;
-  } else {
-    const filteredSubs = subStats.filter(s => s.startDate >= dateStart && s.startDate <= dateEnd);
-    gardenPaid = filteredSubs.filter(s => s.isPaid).reduce((sum, s) => sum + s.price, 0);
-    gardenDebt = filteredSubs.filter(s => !s.isPaid).reduce((sum, s) => sum + s.price, 0);
-    
-    Object.keys(dayMap).sort().forEach(iso => {
-      const item = dayMap[iso];
-      if (iso > state.simulatedToday || iso < state.startDate) return;
-      if (iso >= dateStart && iso <= dateEnd) {
-        if (item.status === 'attended' && item.isCompletedVisit) gAttended++;
-        else if (item.status === 'missed') gMissed++;
-        else if (item.status === 'holiday') gHoliday++;
-      }
-    });
-  }
-
-  // Расчет данных Английского
-  const engLessonPrice = engStats[0]?.unitPrice || 700;
-  let engPaid = 0, engDebt = 0, eAttended = 0, eCanceled = 0, ePaidCount = 0, eTotalLessons = 8;
-
-  if (analPeriodType === 'sub' && analFilter === 'english' && targetEngSub) {
-    engPaid = targetEngSub.paidAmount;
-    engDebt = targetEngSub.remainingToPay;
-    eAttended = targetEngSub.attendedCount;
-    eCanceled = targetEngSub.canceledCount;
-    ePaidCount = targetEngSub.paidLessonsCount;
-    eTotalLessons = targetEngSub.activeTotal || 8;
-  } else {
-    engStats.forEach(es => {
-      es.enrichedLessons.forEach(l => {
-        if (l.date >= dateStart && l.date <= dateEnd) {
-          if (l.effectiveCompleted) eAttended++;
-          if (l.status === 'canceled') eCanceled++;
-          if (l.isPaid && l.status !== 'canceled') {
-            engPaid += l.unitPrice;
-            ePaidCount++;
-          }
-        }
-      });
-    });
-    const filteredEng = engStats.filter(s => s.startDate >= dateStart && s.startDate <= dateEnd);
-    engDebt = filteredEng.reduce((sum, s) => sum + s.remainingToPay, 0);
-  }
-
-  // Дополнительные расходы
-  const filteredExtra = (state.extraExpenses || []).filter(e => e.date >= dateStart && e.date <= dateEnd);
-  const extraTotal = filteredExtra.reduce((sum, e) => sum + e.amount, 0);
-
-  // Стрик без пропусков (для сада)
-  let currentStreak = 0, maxStreak = 0;
-  Object.keys(dayMap).sort().forEach(iso => {
-    const item = dayMap[iso];
-    if (iso > state.simulatedToday || iso < state.startDate) return;
-    if (item.status === 'attended' && item.isCompletedVisit) {
-      currentStreak++;
-      if (currentStreak > maxStreak) maxStreak = currentStreak;
-    } else if (item.status === 'missed') {
-      currentStreak = 0;
-    }
-  });
-
-  // Эффективная стоимость визита (историческая)
-  const totalGPaid = subStats.filter(s => s.isPaid).reduce((sum, s) => sum + s.price, 0);
-  const totalGAttended = subStats.reduce((sum, s) => sum + s.completedCount, 0);
-  const globalGardenEffCost = totalGAttended > 0 ? Math.round(totalGPaid / totalGAttended) : 0;
-  
-  const totalEPaid = engStats.reduce((sum, s) => sum + s.paidAmount, 0);
-  const totalEAttended = engStats.reduce((sum, s) => sum + s.attendedCount, 0);
-  const globalEngEffCost = totalEAttended > 0 ? Math.round(totalEPaid / totalEAttended) : 0;
-
-  // Итоговые показатели в зависимости от фильтра
-  let showPaid = 0, showDebt = 0, showSaved = 0, showEffCost = 0, effLabel = '';
-  const gardenSaved = gMissed * gardenDayPrice;
-  const engSaved = eCanceled * engLessonPrice;
-
-  if (analFilter === 'garden') {
-    showPaid = gardenPaid + extraTotal;
-    showDebt = gardenDebt;
-    showSaved = gardenSaved;
-    showEffCost = globalGardenEffCost;
-    effLabel = 'за 1 визит сада (ист.)';
-  } else if (analFilter === 'english') {
-    showPaid = engPaid;
-    showDebt = engDebt;
-    showSaved = engSaved;
-    showEffCost = globalEngEffCost;
-    effLabel = 'за 1 урок англ. (ист.)';
-  } else {
-    showPaid = gardenPaid + engPaid + extraTotal;
-    showDebt = gardenDebt + engDebt;
-    showSaved = gardenSaved + engSaved;
-    const combinedVisits = totalGAttended + totalEAttended;
-    showEffCost = combinedVisits > 0 ? Math.round((totalGPaid + totalEPaid) / combinedVisits) : 0;
-    effLabel = 'средняя за любой визит';
-  }
-
-  // Расчет процентов прогресса
-  const gTarget = state.daysPerSub || 20;
-  const gRate = Math.min(100, Math.round((gAttended / gTarget) * 100));
-  const eRate = Math.min(100, Math.round((eAttended / (eTotalLessons || 8)) * 100));
-
-  // Кнопки управления периодом
-  const btnBase = "flex-1 lg:flex-none px-2.5 sm:px-3 py-1.5 text-center transition-colors rounded-lg cursor-pointer font-bold";
-  const btnAct = `${btnBase} bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-400 shadow-sm`;
-  const btnInact = `${btnBase} text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white`;
-
-  let dateControlsHtml = '';
-  if (analPeriodType === 'sub') {
-    if (analFilter === 'english') {
-      const optionsHtml = engStats.map(s => `
-        <option value="${s.index}" class="bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold" ${s.index === analEngSubIndex ? 'selected' : ''}>
-          Абонемент #${s.index} (${formatShortDate(s.startDate)} - ${formatShortDate(s.endDate)})
-        </option>
-      `).reverse().join('');
-      dateControlsHtml = `<select onchange="changeAnalyticEngSub(this.value)" class="bg-transparent text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-200 outline-none w-full text-center cursor-pointer">${optionsHtml}</select>`;
-    } else {
-      const optionsHtml = subStats.map(s => `
-        <option value="${s.index}" class="bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-bold" ${s.index === analSubIndex ? 'selected' : ''}>
-          Период #${s.index} (${formatShortDate(s.startDate)} - ${formatShortDate(s.endDate)})
-        </option>
-      `).reverse().join('');
-      dateControlsHtml = `<select onchange="changeAnalyticSub(this.value)" class="bg-transparent text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-200 outline-none w-full text-center cursor-pointer">${optionsHtml}</select>`;
-    }
-  } else if (analPeriodType === 'month') { 
-    dateControlsHtml = `
-      <button onclick="changeAnalyticMonth(-1)" class="p-1 text-slate-400 hover:text-indigo-500"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7"></path></svg></button>
-      <span class="text-xs font-black text-slate-700 dark:text-slate-200 min-w-[105px] text-center">${periodLabel}</span>
-      <button onclick="changeAnalyticMonth(1)" class="p-1 text-slate-400 hover:text-indigo-500"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"></path></svg></button>
-    `; 
-  } else if (analPeriodType === 'year') { 
-    dateControlsHtml = `
-      <button onclick="changeAnalyticYear(-1)" class="p-1 text-slate-400 hover:text-indigo-500"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7"></path></svg></button>
-      <span class="text-xs font-black text-slate-700 dark:text-slate-200 min-w-[90px] text-center">${periodLabel}</span>
-      <button onclick="changeAnalyticYear(1)" class="p-1 text-slate-400 hover:text-indigo-500"><svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7"></path></svg></button>
-    `; 
-  } else { 
-    dateControlsHtml = `<span class="text-xs font-black text-slate-500 dark:text-slate-400 text-center w-full block px-2">За всё время</span>`; 
-  }
-
-  // Карточка 5: Рекорд серии (для Сада/Всех) или Поурочная оплата (для Английского)
-  let card5Html = '';
-  if (analFilter === 'english') {
-    card5Html = `
-      <div class="col-span-1 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-blue-200/70 dark:border-blue-800/40 shadow-sm flex flex-col justify-between">
-        <div>
-          <span class="text-[10px] font-bold text-blue-500 uppercase tracking-wider block">Оплата уроков</span>
-          <span class="text-lg sm:text-xl font-black text-slate-800 dark:text-white block mt-0.5">💳 ${ePaidCount} / ${eTotalLessons} ур.</span>
-        </div>
-        <span class="text-[10px] text-slate-400 font-medium pt-1">Внесено: ${engPaid.toLocaleString('ru-RU')} ₽</span>
-      </div>
-    `;
-  } else {
-    card5Html = `
-      <div class="col-span-1 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-amber-200/70 dark:border-amber-800/40 shadow-sm flex flex-col justify-between">
-        <div>
-          <span class="text-[10px] font-bold text-amber-500 uppercase tracking-wider block">Рекорд серии</span>
-          <span class="text-lg sm:text-xl font-black text-slate-800 dark:text-white block mt-0.5">🔥 ${maxStreak} дн.</span>
-        </div>
-        <span class="text-[10px] text-slate-400 font-medium pt-1">В саду без пропусков</span>
-      </div>
-    `;
-  }
-
-  // Карточка 6: Посещаемость (Dual Progress для "Все направления", либо профильная)
-  let attendanceCardHtml = '';
-  if (analFilter === 'all') {
-    attendanceCardHtml = `
-      <div class="col-span-2 bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
-        <h3 class="text-xs font-extrabold text-slate-800 dark:text-slate-200 mb-3 uppercase tracking-wide flex justify-between items-center">
-          <span>Посещаемость: ${periodLabel}</span>
-          <span class="text-[10px] text-slate-400 font-semibold lowercase">раздельный учет</span>
-        </h3>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800">
-          
-          <div class="flex items-center gap-3.5 sm:pr-3">
-            <div class="relative w-14 h-14 shrink-0">
-              <svg class="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                <path class="text-slate-100 dark:text-slate-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="100, 100" />
-                <path class="${gRate >= 75 ? 'text-emerald-500' : (gRate >= 50 ? 'text-amber-500' : 'text-rose-500')}" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="${gRate}, 100" />
-              </svg>
-              <div class="absolute inset-0 flex items-center justify-center">
-                <span class="text-[11px] font-black text-slate-700 dark:text-slate-200">${gRate}%</span>
-              </div>
-            </div>
-            <div class="flex-1 space-y-1 text-xs">
-              <div class="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">🐝 Детский сад</div>
-              <div class="flex justify-between items-center">
-                <span class="text-slate-500 dark:text-slate-400 text-[11px]">Отхожено</span>
-                <span class="font-black text-slate-800 dark:text-white">${gAttended} / ${gTarget} дн.</span>
-              </div>
-              <div class="flex justify-between items-center">
-                <span class="text-slate-500 dark:text-slate-400 text-[11px]">Пропусков</span>
-                <span class="font-bold text-amber-600 dark:text-amber-400">+${gMissed} дн.</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="flex items-center gap-3.5 pt-3 sm:pt-0 sm:pl-3">
-            <div class="relative w-14 h-14 shrink-0">
-              <svg class="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                <path class="text-slate-100 dark:text-slate-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="100, 100" />
-                <path class="text-blue-500" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="${eRate}, 100" />
-              </svg>
-              <div class="absolute inset-0 flex items-center justify-center">
-                <span class="text-[11px] font-black text-slate-700 dark:text-slate-200">${eRate}%</span>
-              </div>
-            </div>
-            <div class="flex-1 space-y-1 text-xs">
-              <div class="text-[11px] font-bold text-blue-600 dark:text-blue-400">🎓 Английский язык</div>
-              <div class="flex justify-between items-center">
-                <span class="text-slate-500 dark:text-slate-400 text-[11px]">Проведено</span>
-                <span class="font-black text-slate-800 dark:text-white">${eAttended} / ${eTotalLessons} ур.</span>
-              </div>
-              <div class="flex justify-between items-center">
-                <span class="text-slate-500 dark:text-slate-400 text-[11px]">Переносов</span>
-                <span class="font-bold text-amber-600 dark:text-amber-400">+${eCanceled} ур.</span>
-              </div>
-            </div>
-          </div>
-
-        </div>
-      </div>
-    `;
-  } else if (analFilter === 'english') {
-    attendanceCardHtml = `
-      <div class="col-span-2 bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
-        <h3 class="text-xs font-extrabold text-slate-800 dark:text-slate-200 mb-3 uppercase tracking-wide">Посещаемость: ${periodLabel}</h3>
-        <div class="flex items-center gap-5">
-          <div class="relative w-16 h-16 shrink-0">
-            <svg class="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-              <path class="text-slate-100 dark:text-slate-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="100, 100" />
-              <path class="text-blue-500" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="${eRate}, 100" />
-            </svg>
-            <div class="absolute inset-0 flex items-center justify-center">
-              <span class="text-xs font-black text-slate-700 dark:text-slate-200">${eRate}%</span>
-            </div>
-          </div>
-          <div class="flex-1 space-y-1.5 text-xs">
-            <div class="flex justify-between items-center">
-              <span class="text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-blue-500"></span>Проведено уроков</span>
-              <span class="font-black text-slate-800 dark:text-white">${eAttended} из ${eTotalLessons}</span>
-            </div>
-            <div class="flex justify-between items-center">
-              <span class="text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Переносов (+1)</span>
-              <span class="font-black text-slate-800 dark:text-white">${eCanceled}</span>
-            </div>
-            <div class="flex justify-between items-center">
-              <span class="text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-indigo-500"></span>Оплачено уроков</span>
-              <span class="font-black text-slate-800 dark:text-white">${ePaidCount} из ${eTotalLessons}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-  } else {
-    attendanceCardHtml = `
-      <div class="col-span-2 bg-white dark:bg-slate-900 p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col">
-        <h3 class="text-xs font-extrabold text-slate-800 dark:text-slate-200 mb-3 uppercase tracking-wide">Посещаемость: ${periodLabel}</h3>
-        <div class="flex items-center gap-5">
-          <div class="relative w-16 h-16 shrink-0">
-            <svg class="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-              <path class="text-slate-100 dark:text-slate-800" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="100, 100" />
-              <path class="${gRate >= 75 ? 'text-emerald-500' : (gRate >= 50 ? 'text-amber-500' : 'text-rose-500')}" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="${gRate}, 100" />
-            </svg>
-            <div class="absolute inset-0 flex items-center justify-center">
-              <span class="text-xs font-black text-slate-700 dark:text-slate-200">${gRate}%</span>
-            </div>
-          </div>
-          <div class="flex-1 space-y-1.5 text-xs">
-            <div class="flex justify-between items-center">
-              <span class="text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Отхожено в саду</span>
-              <span class="font-black text-slate-800 dark:text-white">${gAttended} из ${gTarget}</span>
-            </div>
-            <div class="flex justify-between items-center">
-              <span class="text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Пропусков</span>
-              <span class="font-black text-slate-800 dark:text-white">${gMissed}</span>
-            </div>
-            <div class="flex justify-between items-center">
-              <span class="text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-purple-500"></span>Выходных</span>
-              <span class="font-black text-slate-800 dark:text-white">${gHoliday}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // HTML Графика
-  const chartTitle = analFilter === 'english' ? 'Затраты по абонементам английского' : 'Затраты по периодам сада';
-  const chartLegendHtml = analFilter === 'english' 
-    ? `<span class="flex items-center gap-1 text-slate-600 dark:text-slate-300 font-bold"><span class="w-2 h-2 rounded-full bg-blue-500"></span>Английский</span>`
-    : `
-      <span class="flex items-center gap-1 text-slate-600 dark:text-slate-300"><span class="w-2 h-2 rounded-full bg-indigo-500"></span>Сад</span>
-      <span class="flex items-center gap-1 text-slate-600 dark:text-slate-300"><span class="w-2 h-2 rounded-full bg-blue-500"></span>Англ</span>
-      <span class="flex items-center gap-1 text-slate-600 dark:text-slate-300"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Доп</span>
-    `;
-
-  const chartHtml = `
-    <div class="bg-white dark:bg-slate-900 p-4 sm:p-5 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm mt-4">
-      <div class="flex justify-between items-center mb-4">
-        <h3 class="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider">${chartTitle}</h3>
-        <div class="flex gap-2 text-[9px] font-bold">${chartLegendHtml}</div>
-      </div>
-      <div class="relative w-full h-48 sm:h-56">
-        <canvas id="expensesChart"></canvas>
-      </div>
-    </div>
-  `;
-
-  // История доп. расходов
-  let historyHtml = '';
-  if (filteredExtra.length === 0) { 
-    historyHtml = `<div class="p-4 text-center text-xs text-slate-400 font-medium bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm mt-4">В выбранном окне нет разовых доп. расходов.</div>`; 
-  } else {
-    const listHtml = filteredExtra.map(exp => `
-      <div class="flex items-center justify-between p-3.5 sm:p-4 border-b border-slate-100 dark:border-slate-800 last:border-0 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition cursor-pointer" onclick="openEditExpenseModal(${exp.id})">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center text-amber-600 dark:text-amber-400 text-lg shrink-0 border border-amber-200/50 dark:border-amber-700/50">💸</div>
-          <div>
-            <div class="text-sm font-bold text-slate-900 dark:text-white">${escapeHtml(exp.note) || 'Доп. расход'}</div>
-            <div class="text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">${formatHumanDate(exp.date)}</div>
-          </div>
-        </div>
-        <div class="text-sm sm:text-base font-black text-slate-900 dark:text-white">-${exp.amount.toLocaleString('ru-RU')} ₽</div>
-      </div>
-    `).join('');
-    historyHtml = `
-      <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden mt-4">
-        <div class="flex justify-between items-center bg-slate-50 dark:bg-slate-800/60 px-4 py-3 border-b border-slate-200/60 dark:border-slate-800">
-          <h3 class="text-[11px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-wider">История доп. расходов</h3>
-          <button onclick="openExtraExpensesModal()" class="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline">+ Добавить</button>
-        </div>
-        <div>${listHtml}</div>
-      </div>
-    `;
-  }
-
-  // Сборка полного контейнера
-  container.innerHTML = `
-    <div class="flex flex-col lg:flex-row items-center justify-between gap-2.5 bg-white dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
-      <select onchange="changeAnalyticFilter(this.value)" class="w-full lg:w-auto bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold rounded-xl px-3 py-2 outline-none cursor-pointer">
-        <option value="all" ${analFilter === 'all' ? 'selected' : ''}>📊 Все направления</option>
-        <option value="garden" ${analFilter === 'garden' ? 'selected' : ''}>🐝 Только Сад</option>
-        <option value="english" ${analFilter === 'english' ? 'selected' : ''}>🎓 Только Английский</option>
-      </select>
-      <div class="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 w-full lg:w-auto justify-center min-h-[36px]">${dateControlsHtml}</div>
-      <div class="flex bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-[10px] sm:text-[11px] w-full lg:w-auto">
-        <button onclick="changeAnalyticPeriodType('sub')" class="${analPeriodType === 'sub' ? btnAct : btnInact}">Абонемент</button>
-        <button onclick="changeAnalyticPeriodType('month')" class="${analPeriodType === 'month' ? btnAct : btnInact}">Месяц</button>
-        <button onclick="changeAnalyticPeriodType('year')" class="${analPeriodType === 'year' ? btnAct : btnInact}">Год</button>
-        <button onclick="changeAnalyticPeriodType('all')" class="${analPeriodType === 'all' ? btnAct : btnInact}">Всё время</button>
-      </div>
-    </div>
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
-      <div class="col-span-2 bg-gradient-to-br from-indigo-500 to-purple-600 p-5 rounded-3xl shadow-md text-white flex flex-col justify-between relative overflow-hidden">
-        <div class="relative z-10">
-          <span class="text-[10px] font-bold text-indigo-100 uppercase tracking-wider block mb-1">Оплачено в этом окне</span>
-          <span class="text-3xl sm:text-4xl font-black block">${showPaid.toLocaleString('ru-RU')} ₽</span>
-          ${(extraTotal > 0 && analFilter !== 'english') ? `<div class="mt-2 text-[11px] font-semibold text-indigo-100 bg-black/15 inline-block px-2.5 py-1 rounded-lg border border-white/10">В т.ч. доп. расходы: ${extraTotal.toLocaleString('ru-RU')} ₽</div>` : ''}
-        </div>
-      </div>
-      <div class="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-center">
-        <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">Ожидает оплаты</span>
-        <span class="text-2xl font-black ${showDebt > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-800 dark:text-white'} block">${showDebt.toLocaleString('ru-RU')} ₽</span>
-        <span class="text-[9px] text-slate-400 mt-1">По всем начатым абонементам</span>
-      </div>
-      <div class="bg-emerald-50/70 dark:bg-emerald-900/20 p-4 rounded-3xl border border-emerald-200 dark:border-emerald-800/50 shadow-sm flex flex-col justify-center">
-        <span class="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider block mb-1">Сэкономлено в окне</span>
-        <span class="text-2xl font-black text-emerald-700 dark:text-emerald-300 block">+${showSaved.toLocaleString('ru-RU')} ₽</span>
-      </div>
-      <div class="col-span-1 bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col justify-between">
-        <div><span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Реальная цена</span><span class="text-lg sm:text-xl font-black text-slate-800 dark:text-white block mt-0.5">${showEffCost.toLocaleString('ru-RU')} ₽</span></div>
-        <span class="text-[10px] text-slate-400 font-medium pt-1">${effLabel}</span>
-      </div>
-      ${card5Html}
-      ${attendanceCardHtml}
-    </div>
-    ${chartHtml}
-    ${historyHtml}
-  `;
-
-  drawExpensesChart(subStats, engStats);
-}
-
-// Отрисовка интерактивного графика (Chart.js)
-function drawExpensesChart(subStats, engStats) {
-  const ctx = document.getElementById('expensesChart');
-  if (!ctx || typeof Chart === 'undefined') return;
-
-  if (window.analyticsChartInstance) {
-    window.analyticsChartInstance.destroy();
-  }
-
-  const isDark = document.documentElement.classList.contains('dark');
-  const gridColor = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.05)';
-  const textColor = isDark ? '#94a3b8' : '#64748b';
-
-  let labels = [], datasets = [], currentEntities = [];
-
-  if (analFilter === 'english') {
-    // График по абонементам Английского
-    const lastEng = engStats.slice(-6);
-    currentEntities = lastEng;
-    const paidData = [], debtData = [];
-
-    lastEng.forEach(es => {
-      const startStr = formatShortDate(es.startDate);
-      const endStr = formatShortDate(es.endDate) || '...';
-      labels.push([`Абон #${es.index}`, `${startStr} - ${endStr}`]);
-      paidData.push(es.paidAmount);
-      debtData.push(es.remainingToPay);
-    });
-
-    datasets = [
-      { label: 'Оплачено', data: paidData, backgroundColor: '#3b82f6', borderRadius: 4, barPercentage: 0.45 },
-      { label: 'Долг', data: debtData, backgroundColor: '#f43f5e', borderRadius: 4, barPercentage: 0.45 }
-    ];
-  } else {
-    // График по периодам Сада (со сводным учетом)
-    const lastSubs = subStats.filter(s => s.startDate).slice(-6);
-    currentEntities = lastSubs;
-    const gardenData = [], engData = [], extraData = [];
-
-    lastSubs.forEach(sub => {
-      const startStr = formatShortDate(sub.startDate);
-      const endStr = formatShortDate(sub.endDate) || '...';
-      labels.push([`Пер #${sub.index}`, `${startStr} - ${endStr}`]);
-      
-      gardenData.push(sub.isPaid ? sub.price : 0);
-      
-      const ePaid = engStats.filter(es => es.startDate >= sub.startDate && es.startDate <= (sub.endDate || state.simulatedToday)).reduce((sum, es) => sum + es.paidAmount, 0);
-      engData.push(ePaid);
-      
-      const exPaid = state.extraExpenses.filter(e => e.date >= sub.startDate && e.date <= (sub.endDate || state.simulatedToday)).reduce((sum, e) => sum + e.amount, 0);
-      extraData.push(exPaid);
-    });
-
-    datasets = [
-      { label: 'Детский сад', data: gardenData, backgroundColor: '#6366f1', borderRadius: 4, barPercentage: 0.5 },
-      { label: 'Английский', data: engData, backgroundColor: '#3b82f6', borderRadius: 4, barPercentage: 0.5 },
-      { label: 'Доп. расходы', data: extraData, backgroundColor: '#f59e0b', borderRadius: 4, barPercentage: 0.5 }
-    ];
-  }
-
-  window.analyticsChartInstance = new Chart(ctx, {
-    type: 'bar',
-    data: { labels, datasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      interaction: { mode: 'index', intersect: false },
-      onClick: (event, elements) => {
-        if (elements.length > 0) {
-          const index = elements[0].index;
-          const entity = currentEntities[index];
-          if (entity) {
-            analPeriodType = 'sub';
-            if (analFilter === 'english') {
-              analEngSubIndex = entity.index;
-            } else {
-              analSubIndex = entity.index;
-            }
-            render();
-            document.getElementById('analyticsContainer')?.scrollIntoView({ behavior: 'smooth' });
-          }
-        }
-      },
-      onHover: (event, chartElement) => {
-        if (event.native && event.native.target) {
-          event.native.target.style.cursor = chartElement[0] ? 'pointer' : 'default';
-        }
-      },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          backgroundColor: isDark ? '#1e293b' : '#ffffff',
-          titleColor: isDark ? '#f8fafc' : '#0f172a',
-          bodyColor: isDark ? '#cbd5e1' : '#334155',
-          borderColor: isDark ? '#334155' : '#e2e8f0',
-          borderWidth: 1,
-          padding: 10,
-          boxPadding: 4,
-          callbacks: {
-            label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toLocaleString('ru-RU')} ₽`
-          }
-        }
-      },
-      scales: {
-        x: { 
-          stacked: true, 
-          grid: { display: false }, 
-          border: { display: false }, 
-          ticks: { color: textColor, font: { family: 'sans-serif', weight: 'bold', size: 10 } } 
-        },
-        y: { 
-          stacked: true, 
-          grid: { color: gridColor }, 
-          border: { display: false }, 
-          ticks: { color: textColor, font: { family: 'sans-serif', size: 10 }, callback: (v) => v > 0 ? (v / 1000) + 'k' : 0 }, 
-          beginAtZero: true 
-        }
-      }
-    }
-  });
+  const paymentDetails = dailyPayments.size ? `<details class="mt-3 text-sm"><summary class="cursor-pointer">Из чего сложилась оплата абонементов</summary><ul class="mt-2 space-y-1">${[...dailyPayments].sort((a,b) => b[0].localeCompare(a[0])).map(([k,a]) => `<li>${formatHumanDate(k.slice(0,10))}${k.slice(10)} · ${money(a)}</li>`).join('')}</ul></details>` : '';
+  el.innerHTML = `<div class="space-y-3">
+    <div class="flex flex-wrap gap-2 text-sm"><select aria-label="Направление" onchange="changeAnalyticFilter(this.value)" class="rounded-lg border p-2 dark:bg-slate-800">
+      ${[['all','Всё'],['garden','Сад'],['english','Английский']].map(([key,title]) => `<option value="${key}" ${analFilter === key ? 'selected' : ''}>${title}</option>`).join('')}</select>
+      <select aria-label="Период" onchange="changeAnalyticPeriodType(this.value)" class="rounded-lg border p-2 dark:bg-slate-800">${[['month','Месяц'],['year','Год'],['all','Всё время']].map(([key,title]) => `<option value="${key}" ${analPeriodType === key ? 'selected' : ''}>${title}</option>`).join('')}</select></div>
+    <div class="flex items-center justify-between font-semibold">${analPeriodType === 'all' ? '' : `<button aria-label="Предыдущий период" onclick="${step}(-1)" class="p-2">‹</button>`}<span>${period}</span>${analPeriodType === 'all' ? '' : `<button aria-label="Следующий период" onclick="${step}(1)" class="p-2">›</button>`}</div>
+    <section class="rounded-xl bg-white dark:bg-slate-900 p-4"><h2 class="font-bold">Деньги</h2><dl class="mt-2 space-y-2 text-sm" id="analyticsMoney">
+      ${pair('known','Расходы с известной датой',money(known))}
+      ${showGarden ? pair('garden-paid','Оплата сада',money(sum(dated.filter(t => t.kind === 'Сад'),'amount'))) + pair('saturday-paid','Почасовые субботы',money(sum(saturday,'amount'))) + pair('extra-paid','Другие допрасходы',money(sum(other,'amount'))) : ''}
+      ${showEnglish ? pair('english-paid','Оплата английского',money(sum(dated.filter(t => t.kind === 'Английский'),'amount'))) : ''}
+      ${pair('undated','Оплаты без даты (за всё время)',money(old))}
+      ${analPeriodType === 'all' ? pair('all-paid','Всего, включая оплаты без даты',money(known + old)) : ''}
+      ${pair('outstanding','Осталось по заведённым абонементам (все периоды)',money(outstanding))}
+    </dl>${paymentDetails}<p class="mt-2 text-xs text-slate-500">Новые оплаты учитываются по дате отметки. Старые без даты не входят в выбранный месяц или год.</p></section>
+    <section class="rounded-xl bg-white dark:bg-slate-900 p-4"><h2 class="font-bold">Посещения</h2><dl class="mt-2 space-y-2 text-sm" id="analyticsVisits">
+      ${showGarden ? pair('garden-visits','Дни сада по абонементу',days.filter(d=>d.isCompletedVisit).length) + pair('hourly-visits','Почасовые субботы',saturday.filter(e=>e.date<=today).length) + pair('missed','Пропуски сада',days.filter(d=>d.status==='missed').length) + pair('garden-balance','Остаток в текущем абонементе сада',garden ? `${garden.remainingVisits} дн.` : 'Нет активного') : ''}
+      ${showEnglish ? pair('english-visits','Уроки проведены',lessons.filter(l=>l.effectiveCompleted).length) + pair('english-canceled','Уроки перенесены или отменены',lessons.filter(l=>l.status==='canceled').length) + pair('english-balance','Остаток в текущем абонементе английского',english ? `${english.remainingCount} зан.` : 'Нет активного') : ''}
+    </dl></section>
+    ${extras.length ? '<section class="rounded-xl bg-white dark:bg-slate-900 p-4"><h2 class="font-bold">Дополнительные расходы</h2><ul class="mt-2 space-y-1">' + extras.map(e=>`<li><button class="text-left w-full p-2" onclick="openEditExpenseModal(${e.id})">${formatHumanDate(e.date)} · ${escapeHtml(e.note) || 'Доп. расход'} · ${money(e.amount)}</button></li>`).join('') + '</ul></section>' : ''}
+  </div>`;
 }
 
 // =========================================================================
@@ -1812,7 +1374,7 @@ function toggleDayStatus(isoDate) {
 function togglePaidStatus(subId, event) {
   if (event) event.stopPropagation();
   const sub = state.subscriptions.find(s => s.id === subId);
-  if (sub) { sub.isPaid = !sub.isPaid; saveState(); }
+  if (sub) { markPaidRecord(sub, !sub.isPaid, sub.price); saveState(); }
 }
 
 function hideSubscription(subId, event) {
@@ -1962,13 +1524,15 @@ function appendGardenPeriod(isPaid) {
     .filter(id => id > 0 && id < 100000);
   const nextId = validIds.length > 0 ? Math.max(...validIds) + 1 : 1;
 
-  state.subscriptions.push({
+  const sub = {
     id: nextId,
     price: state.defaultPrice,
-    isPaid,
+    isPaid: false,
     hiddenManually: false,
     forceShow: false
-  });
+  };
+  markPaidRecord(sub, isPaid, sub.price);
+  state.subscriptions.push(sub);
 }
 
 function resetViewFilters() {
@@ -2190,7 +1754,7 @@ function quickPayGarden(subId, payNext) {
 
   const sub = subs[index + Number(payNext)];
   if (sub) {
-    sub.isPaid = true;
+    markPaidRecord(sub, true, sub.price);
   } else {
     appendGardenPeriod(true);
   }
@@ -2205,7 +1769,7 @@ function quickPayEnglish(subId, payNext = false) {
 
   const sub = subs[index + Number(payNext)];
   if (sub) {
-    sub.lessons.forEach(l => { if (l.status !== 'canceled') l.isPaid = true; });
+    sub.lessons.forEach(l => { if (l.status !== 'canceled') markEnglishLessonPaid(sub, l, true); });
     sub.isPaid = true;
   } else {
     appendEnglishSubscription(true);
@@ -2277,6 +1841,8 @@ function normalizeIncomingState(raw) {
   const money = n => typeof n === 'number' && Number.isFinite(n); // Keep valid legacy expenses as stored.
   const positiveInt = n => Number.isSafeInteger(n) && n > 0;
   const optionalBool = v => v === undefined || typeof v === 'boolean';
+  const validPayment = obj => (obj.paidOn === undefined && obj.paymentAmount === undefined) ||
+    (date(obj.paidOn) && money(obj.paymentAmount) && obj.paymentAmount >= 0);
   const check = (condition, name) => { if (!condition) throw new Error('Проверьте поле: ' + name); };
   const id = (v, name) => {
     const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
@@ -2291,7 +1857,7 @@ function normalizeIncomingState(raw) {
   check(Array.isArray(next.subscriptions) && next.subscriptions.length, 'периоды сада');
   next.subscriptions.forEach((sub, i) => {
     const name = 'период сада №' + (i + 1);
-    check(record(sub) && money(sub.price) && optionalBool(sub.isPaid), name);
+    check(record(sub) && money(sub.price) && optionalBool(sub.isPaid) && validPayment(sub), name);
     sub.id = id(sub.id, name);
   });
   unique(next.subscriptions, 'периоды сада');
@@ -2337,7 +1903,7 @@ function normalizeIncomingState(raw) {
         check(record(lesson) && date(lesson.date) &&
           (lesson.beforeShift === undefined || date(lesson.beforeShift)) &&
           ['planned', 'attended', 'canceled', 'unvisited_override'].includes(lesson.status) &&
-          optionalBool(lesson.isPaid) && (lesson.note === undefined || typeof lesson.note === 'string'), label);
+          optionalBool(lesson.isPaid) && validPayment(lesson) && (lesson.note === undefined || typeof lesson.note === 'string'), label);
         lesson.id = id(lesson.id, label);
       });
       unique(sub.lessons, name);
@@ -2724,6 +2290,33 @@ function sendTestTelegramMessage() {
 // =========================================================================
 // 9. ГЛАВНЫЙ РЕНДЕР ИНТЕРФЕЙСА
 // =========================================================================
+const gardenMobileLayout = window.matchMedia('(max-width: 767px)');
+for (const [buttonId, panelId] of [['mobileTodayToggle', 'todayOverview'], ['mobileScheduleToggle', 'weekSchedule']]) {
+  const button = document.getElementById(buttonId);
+  const panel = document.getElementById(panelId);
+  button.addEventListener('click', () => {
+    const expanded = panel.classList.toggle('mobile-open');
+    button.setAttribute('aria-expanded', String(expanded));
+  });
+}
+
+function syncGardenCalendarLayout() {
+  const calendar = document.getElementById('calendarContainer');
+  const week = document.getElementById('weekSchedule');
+  if (gardenMobileLayout.matches) {
+    if (week.nextElementSibling !== calendar) week.after(calendar);
+  } else if (calendar.parentElement.lastElementChild !== calendar) {
+    calendar.parentElement.append(calendar);
+  }
+  const current = state.simulatedToday.slice(0, 7);
+  const months = [...calendar.children];
+  const priority = key => gardenMobileLayout.matches ? (key === current ? 0 : key > current ? 1 : 2) : 0;
+  const sorted = months.slice().sort((a, b) => priority(a.dataset.month) - priority(b.dataset.month) ||
+    a.dataset.month.localeCompare(b.dataset.month));
+  if (sorted.some((element, index) => element !== months[index])) calendar.append(...sorted);
+}
+gardenMobileLayout.addEventListener('change', syncGardenCalendarLayout);
+
 function renderTodaySummary(subStats, engStats, dayMap) {
   const date = state.simulatedToday;
   const day = dayMap[date];
@@ -2745,6 +2338,9 @@ function renderTodaySummary(subStats, engStats, dayMap) {
     ? amount.toLocaleString('ru-RU') + ' ₽' + (s.startDate <= date
       ? ' · текущий период' : ' · новый период с ' + formatShortDate(s.startDate))
     : 'Нет в текущем плане';
+  const mobileGardenStatus = gardenStatus === 'Запланировано' ? 'сад' : 'сад: ' + gardenStatus.toLowerCase();
+  document.getElementById('mobileTodayToggle').textContent =
+    'Сегодня: ' + mobileGardenStatus + (lesson ? ' · EN 09:30' : '');
   document.getElementById('todaySummaryDate').textContent = formatHumanDate(date);
   const rows = [
     ['Сад', gardenStatus + (garden ? ' · остаток после сегодня: ' + garden.remainingAfterToday + ' дн.' : '')],
@@ -3026,12 +2622,20 @@ function render() {
   const finalYear = Math.max(startYear, endD.getFullYear());
   const finalMonth = (finalYear === startYear) ? Math.max(startMonth, endD.getMonth()) : endD.getMonth();
 
-  let curY = startYear, curM = startMonth;
+  const calendarMonths = [];
+  for (let month = startYear * 12 + startMonth; month <= finalYear * 12 + finalMonth; month++) {
+    calendarMonths.push(month);
+  }
+  const shownDate = new Date(state.simulatedToday + 'T12:00:00');
+  const shownMonth = shownDate.getFullYear() * 12 + shownDate.getMonth();
+  if (!calendarMonths.includes(shownMonth)) calendarMonths.push(shownMonth);
+  calendarMonths.sort((a, b) => a - b);
   const monthNames = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
   const weekDays = state.hideWeekends ? ['Пн', 'Вт', 'Ср', 'Чт', 'Пт'] : ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
   const gridColsClass = state.hideWeekends ? 'grid-cols-5' : 'grid-cols-7';
 
-  while (curY < finalYear || (curY === finalYear && curM <= finalMonth)) {
+  for (const month of calendarMonths) {
+    const curY = Math.floor(month / 12), curM = month % 12;
     const monthKey = `${curY}-${String(curM + 1).padStart(2, '0')}`;
     const firstDayOfMonth = new Date(curY, curM, 1);
     const daysInMonth = new Date(curY, curM + 1, 0).getDate();
@@ -3070,7 +2674,7 @@ function render() {
     });
 
     const isMonthForceExpanded = expandedMonthsOverride.has(monthKey);
-    if (visibleWeeksCount === 0 && hiddenSubIndices.size > 0) { curM++; if (curM > 11) { curM = 0; curY++; } continue; }
+    if (visibleWeeksCount === 0 && hiddenSubIndices.size > 0 && month !== shownMonth) continue;
     
     let weeksHtml = '';
 
@@ -3154,18 +2758,18 @@ function render() {
 
     const hiddenWeeksNoticeHtml = hiddenWeeksCount > 0 ? `<button onclick="toggleMonthHiddenWeeks('${monthKey}')" class="text-[11px] font-bold px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-400">${isMonthForceExpanded ? '▲ Свернуть прошедшие' : `▼ Скрыто недель: ${hiddenWeeksCount} (показать)`}</button>` : '';
 
-    calContainer.innerHTML += `
-      <div class="bg-white dark:bg-slate-900 p-3 sm:p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 transition-colors duration-300">
+    calContainer.insertAdjacentHTML('beforeend', `
+      <div data-month="${monthKey}" class="bg-white dark:bg-slate-900 p-3 sm:p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 transition-colors duration-300">
         <div class="flex flex-wrap justify-between items-center gap-2 mb-2.5">
           <h2 class="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">${monthNames[curM]} ${curY}</h2>
         </div>
         <div class="grid ${gridColsClass} gap-1 sm:gap-2 text-center text-[11px] sm:text-xs font-bold text-slate-400 mb-1.5">${weekDays.map(w => `<div>${w}</div>`).join('')}</div>
         <div class="grid ${gridColsClass} gap-1 sm:gap-2">${weeksHtml}</div>
       </div>
-    `;
-    curM++; if (curM > 11) { curM = 0; curY++; }
+    `);
   }
 
+  syncGardenCalendarLayout();
   renderAnalytics(subStats, engStats, dayMap);
 
   checkPaymentNotifications(subStats, currentGardenSub);

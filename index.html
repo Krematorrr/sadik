@@ -11,8 +11,6 @@
   <link rel="icon" type="image/jpeg" href="./icon.jpg">
   <link rel="apple-touch-icon" href="./icon.jpg">
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Подключаем библиотеку графиков -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script>
     if (window.tailwind) tailwind.config = {
       darkMode: 'class'
@@ -32,6 +30,11 @@
       transition-property: background-color, border-color, color, fill, stroke;
       transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
       transition-duration: 300ms;
+    }
+    #mobileGardenActions { display: none; }
+    @media (max-width: 767px) {
+      #mobileGardenActions { display: flex; }
+      #todayOverview:not(.mobile-open), #weekSchedule:not(.mobile-open) { display: none; }
     }
     .day-card { transition: transform 0.12s ease, background-color 0.12s ease; }
     .day-card:active { transform: scale(0.95); }
@@ -129,6 +132,10 @@
           <!-- ВКЛАДКА 1: ОСНОВНОЙ ДЕТСКИЙ САД                                 -->
           <!-- =============================================================== -->
           <div id="gardenSection" class="space-y-4">
+            <div id="mobileGardenActions" class="flex items-center gap-2 text-xs">
+              <button type="button" id="mobileTodayToggle" aria-controls="todayOverview" aria-expanded="false" class="min-w-0 flex-1 truncate rounded-lg border px-2.5 py-2 text-left font-semibold">Сегодня</button>
+              <button type="button" id="mobileScheduleToggle" aria-controls="weekSchedule" aria-expanded="false" class="shrink-0 rounded-lg border px-2.5 py-2 font-semibold">Расписание</button>
+            </div>
 
             <section id="todayOverview" class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-4" aria-labelledby="todayHeading">
               <h2 id="todayHeading" class="font-bold">Сегодня</h2>
@@ -696,6 +703,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
   <script src="./week-schedule.js?v=1" defer></script>
-  <script src="./app.js?v=13" defer></script>
+  <script src="./app.js?v=14" defer></script>
 </body>
 </html>

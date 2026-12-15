@@ -63,6 +63,7 @@ class WeekSchedule(unittest.TestCase):
         p = self.open(data, mobile=True, clock_time='2026-12-04T10:00:00+03:00')
         existing_english = p.evaluate('() => state.english')
         self.assertIn('ещё не добавлено', p.locator('#weekScheduleSummary').inner_text())
+        p.locator('#mobileScheduleToggle').click()
         p.locator('#weekScheduleImport').click()
         p.locator('#weekScheduleFile').set_input_files(
             Path(os.environ['ULEY_SCHEDULE_PHOTO']) if 'ULEY_SCHEDULE_PHOTO' in os.environ else
@@ -89,6 +90,7 @@ class WeekSchedule(unittest.TestCase):
         self.assertEqual(state['english'], existing_english)
         self.assertNotIn('data:image', json.dumps(state))
         p.reload()
+        p.locator('#mobileScheduleToggle').click()
         p.get_by_text('Вся неделя', exact=True).click()
         p.get_by_text('Исходное фото', exact=True).click()
         p.wait_for_function("document.querySelector('#weekSchedulePhotoImage').naturalWidth > 0")

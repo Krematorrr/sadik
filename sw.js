@@ -12,9 +12,9 @@ firebase.initializeApp({
 
 firebase.messaging();
 
-const CACHE_NAME = 'uley-pwa-v12';
-const SHELL = ['./index.html', './app.js?v=13', './week-schedule.js?v=1', './manifest.json', './icon.jpg'];
-const CDN = new Set(['https://cdn.tailwindcss.com/', 'https://cdn.jsdelivr.net/npm/chart.js']);
+const CACHE_NAME = 'uley-pwa-v13';
+const SHELL = ['./index.html', './app.js?v=14', './week-schedule.js?v=1', './manifest.json', './icon.jpg'];
+const CDN = new Set(['https://cdn.tailwindcss.com/']);
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 const SHELL_URLS = new Set(SHELL.map(scopeUrl));
 
