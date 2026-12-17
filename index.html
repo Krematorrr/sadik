@@ -158,15 +158,19 @@
                 <button type="button" id="weekScheduleCurrent" class="rounded-lg px-2 py-1 text-xs text-indigo-600 dark:text-indigo-300" hidden>Текущая</button>
               </nav>
               <div id="weekScheduleSummary" class="mt-2 space-y-2 text-sm"></div>
-              <details id="weekScheduleAll" class="mt-2 text-sm" hidden>
-                <summary class="cursor-pointer font-bold">Вся неделя</summary>
-                <div id="weekScheduleDays" class="my-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"></div>
-              </details>
-              <details id="weekSchedulePhoto" class="mt-2 text-sm" hidden>
-                <summary class="cursor-pointer font-bold">Исходное фото</summary>
-                <img id="weekSchedulePhotoImage" alt="Фото расписания" class="mt-2 max-h-[75vh] max-w-full rounded-lg object-contain">
-              </details>
+              <button type="button" id="weekSchedulePhoto" class="mt-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold dark:border-slate-700" aria-haspopup="dialog" aria-controls="weekSchedulePhotoDialog" hidden>Открыть исходное фото</button>
+              <div id="weekScheduleDays" class="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3"></div>
             </section>
+
+            <dialog id="weekSchedulePhotoDialog" class="m-auto max-h-[92dvh] w-[calc(100%-1rem)] max-w-5xl overflow-auto rounded-2xl bg-white p-3 text-slate-900 shadow-xl backdrop:bg-slate-950/75 dark:bg-slate-900 dark:text-slate-100" aria-labelledby="weekSchedulePhotoHeading">
+              <div class="mb-2 flex items-center justify-between gap-2">
+                <h2 id="weekSchedulePhotoHeading" class="font-bold">Исходное фото расписания</h2>
+                <form method="dialog">
+                  <button type="submit" class="rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold dark:border-slate-700" autofocus>Закрыть фото</button>
+                </form>
+              </div>
+              <img id="weekSchedulePhotoImage" alt="Исходное фото расписания" class="mx-auto block h-auto max-h-[75dvh] w-auto max-w-full object-contain">
+            </dialog>
 
             <dialog id="weekScheduleDialog" class="m-auto max-h-[90vh] w-[calc(100%-1rem)] max-w-3xl overflow-auto rounded-2xl bg-white p-4 text-slate-900 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-100" aria-labelledby="weekScheduleDialogHeading">
               <div class="flex items-center justify-between gap-2">
@@ -702,7 +706,7 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
-  <script src="./week-schedule.js?v=1" defer></script>
+  <script src="./week-schedule.js?v=2" defer></script>
   <script src="./app.js?v=14" defer></script>
 </body>
 </html>
