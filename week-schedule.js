@@ -128,9 +128,8 @@ async function schedulePhoto(id, file) {
   }
 }
 
-function scheduleEventMarkup(event, withDate = false) {
+function scheduleEventMarkup(event) {
   return '<li class="py-0.5">' +
-    (withDate ? '<span class="mr-2 font-semibold">' + formatShortDate(event.date) + '</span>' : '') +
     (event.time ? '<span class="mr-2 font-semibold">' + event.time + '</span>' : '') +
     (event.cancelled ? '<s>' + escapeHtml(event.title) + '</s> <span class="text-rose-600 dark:text-rose-300">Отменено</span>' :
       escapeHtml(event.title)) +
@@ -149,21 +148,12 @@ function renderWeekSchedule() {
   weekScheduleField('Dates').textContent = formatShortDate(monday) + ' – ' + formatHumanDate(sunday);
   weekScheduleField('Edit').hidden = !week;
   weekScheduleField('Current').hidden = isCurrent;
-  weekScheduleField('All').hidden = !week;
-  const today = week?.events.filter(event => isCurrent && event.date === state.simulatedToday) || [];
-  const trip = isCurrent && week?.events.find(event =>
-    event.kind === 'trip' && !event.cancelled && event.date > state.simulatedToday);
   weekScheduleField('Summary').innerHTML = week
-    ? (week.theme ? '<p class="font-bold">' + escapeHtml(week.theme) + '</p>' : '') +
-      (isCurrent ? '<p class="font-semibold">Сегодня</p>' + (today.length
-        ? '<ul>' + today.map(event => scheduleEventMarkup(event)).join('') + '</ul>'
-        : '<p class="text-slate-500">На сегодня событий нет.</p>') : '') +
-      (trip ? '<p class="font-semibold">Ближайшее путешествие</p><ul>' + scheduleEventMarkup(trip, true) + '</ul>' : '')
+    ? (week.theme ? '<p class="font-bold">' + escapeHtml(week.theme) + '</p>' : '')
     : '<p class="text-slate-500">Расписание на эту неделю ещё не добавлено.</p>';
   weekScheduleField('Days').innerHTML = week ? Array.from({ length: 7 }, (_, index) => {
     const date = scheduleShift(monday, index);
     const events = week.events.filter(event => event.date === date);
-    if (index >= 5 && !events.length) return '';
     return '<div class="rounded-xl bg-slate-50 p-2 dark:bg-slate-800"><h3 class="font-semibold capitalize">' +
       weekScheduleDateFormat.format(new Date(date)) + '</h3>' + (events.length
         ? '<ul>' + events.map(event => scheduleEventMarkup(event)).join('') + '</ul>'
@@ -174,9 +164,10 @@ function renderWeekSchedule() {
   if (photoId === schedulePhotoShown) return;
   schedulePhotoShown = photoId;
   weekScheduleField('Photo').hidden = true;
-  weekScheduleField('Photo').open = false;
+  if (weekScheduleField('PhotoDialog').open) weekScheduleField('PhotoDialog').close();
   weekScheduleField('PhotoImage').removeAttribute('src');
   URL.revokeObjectURL(schedulePhotoUrl);
+  schedulePhotoUrl = '';
   if (!photoId) return;
   schedulePhoto(photoId).then(file => {
     if (!file || schedulePhotoShown !== photoId) return;
@@ -417,6 +408,9 @@ weekScheduleField('Next').onclick = () => {
 weekScheduleField('Current').onclick = () => {
   displayedScheduleWeek = '';
   renderWeekSchedule();
+};
+weekScheduleField('Photo').onclick = () => {
+  if (schedulePhotoUrl && !weekScheduleField('PhotoDialog').open) weekScheduleField('PhotoDialog').showModal();
 };
 weekScheduleField('Edit').onclick = () =>
   openScheduleEditor(state.weekSchedules?.find(week => week.weekStart === selectedScheduleWeek()));

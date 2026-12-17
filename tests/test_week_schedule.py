@@ -1,5 +1,4 @@
 """Browser tests for the schedule import, without real cloud credentials."""
-import base64
 import json
 import os
 from pathlib import Path
@@ -23,9 +22,6 @@ WEEK = {
         {'date': '2026-12-05', 'kind': 'trip', 'title': 'Картинная галерея'},
     ],
 }
-PIXEL = base64.b64decode(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII='
-)
 
 
 class WeekSchedule(unittest.TestCase):
@@ -66,8 +62,7 @@ class WeekSchedule(unittest.TestCase):
         p.locator('#mobileScheduleToggle').click()
         p.locator('#weekScheduleImport').click()
         p.locator('#weekScheduleFile').set_input_files(
-            Path(os.environ['ULEY_SCHEDULE_PHOTO']) if 'ULEY_SCHEDULE_PHOTO' in os.environ else
-            {'name': 'лист.png', 'mimeType': 'image/png', 'buffer': PIXEL}
+            Path(os.environ.get('ULEY_SCHEDULE_PHOTO', sync.ROOT / 'icon.jpg'))
         )
         p.locator('#weekScheduleRecognize').click()
         p.locator('#weekScheduleEndpoint').fill(MOCK)
@@ -81,7 +76,7 @@ class WeekSchedule(unittest.TestCase):
         self.assertEqual(p.locator('#weekScheduleDraftRows fieldset').count(), 5)
         self.assertIn('разное время', p.locator('#weekScheduleDraftRows').inner_text())
         p.get_by_role('button', name='Сохранить неделю').click()
-        self.wait_text(p, '#weekScheduleSummary', '11:30')
+        self.wait_text(p, '#weekScheduleDays', '11:30')
         state = self.stored(p)
         events = state['weekSchedules'][0]['events']
         self.assertEqual([event['time'] for event in events if event['kind'] == 'english'], ['09:30', '09:30'])
@@ -91,10 +86,31 @@ class WeekSchedule(unittest.TestCase):
         self.assertNotIn('data:image', json.dumps(state))
         p.reload()
         p.locator('#mobileScheduleToggle').click()
-        p.get_by_text('Вся неделя', exact=True).click()
-        p.get_by_text('Исходное фото', exact=True).click()
-        p.wait_for_function("document.querySelector('#weekSchedulePhotoImage').naturalWidth > 0")
+        schedule = p.locator('#weekSchedule')
+        self.assertEqual(schedule.locator('#weekScheduleDays h3:visible').count(), 7)
+        self.assertEqual(schedule.get_by_text('Сегодня', exact=True).count(), 0)
+        self.assertEqual(schedule.get_by_text('Ближайшее путешествие', exact=True).count(), 0)
+        self.assertEqual(schedule.get_by_text('Вся неделя', exact=True).count(), 0)
+        friday = schedule.locator('#weekScheduleDays > div').filter(has_text='пятница')
+        self.assertEqual(friday.locator('li').filter(has_text='Картинная галерея').count(), 1)
         self.wait_text(p, '#weekScheduleDays', 'Отменено')
+        photo = p.get_by_role('button', name='Открыть исходное фото')
+        photo.click()
+        viewer = p.get_by_role('dialog', name='Исходное фото расписания')
+        viewer.wait_for(state='visible')
+        p.wait_for_function("document.querySelector('#weekSchedulePhotoImage').naturalWidth > 0")
+        viewer.get_by_role('button', name='Закрыть фото').click()
+        viewer.wait_for(state='hidden')
+        photo.click()
+        p.keyboard.press('Escape')
+        viewer.wait_for(state='hidden')
+        self.assertEqual(p.evaluate("document.activeElement.id"), 'weekSchedulePhoto')
+        p.get_by_role('button', name='Следующая неделя').click()
+        self.assertFalse(photo.is_visible())
+        self.assertEqual(schedule.locator('#weekScheduleDays h3').count(), 0)
+        self.wait_text(p, '#weekScheduleSummary', 'ещё не добавлено')
+        p.get_by_role('button', name='Текущая').click()
+        photo.wait_for(state='visible')
         self.assertFalse(self.errors, self.errors)
 
     def test_reimport_replaces_one_week_and_validates_backup(self):
@@ -113,6 +129,8 @@ class WeekSchedule(unittest.TestCase):
         self.assertEqual(len(self.stored(p)['weekSchedules'][0]['events']), 5)
         p.get_by_role('button', name='Сохранить неделю').click()
         self.wait_text(p, '#weekScheduleSummary', 'Новая тема')
+        self.assertEqual(p.locator('#weekScheduleDays h3:visible').count(), 7)
+        self.assertFalse(p.get_by_role('button', name='Открыть исходное фото').is_visible())
         self.assertEqual(len(self.stored(p)['weekSchedules']), 1)
         self.assertEqual(self.stored(p)['weekSchedules'][0]['events'], [])
         self.assertTrue(p.evaluate('() => Boolean(normalizeIncomingState(state).weekSchedules.length)'))
