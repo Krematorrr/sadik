@@ -154,8 +154,15 @@ function renderWeekSchedule() {
   weekScheduleField('Days').innerHTML = week ? Array.from({ length: 7 }, (_, index) => {
     const date = scheduleShift(monday, index);
     const events = week.events.filter(event => event.date === date);
-    return '<div class="rounded-xl bg-slate-50 p-2 dark:bg-slate-800"><h3 class="font-semibold capitalize">' +
-      weekScheduleDateFormat.format(new Date(date)) + '</h3>' + (events.length
+    const today = date === state.simulatedToday;
+    const card = today
+      ? '<div aria-current="date" class="rounded-xl p-2 bg-indigo-50 ring-2 ring-inset ring-indigo-600 dark:bg-indigo-950 dark:ring-indigo-400">'
+      : '<div class="rounded-xl bg-slate-50 p-2 dark:bg-slate-800">';
+    const badge = today
+      ? '<span class="rounded-full bg-indigo-600 px-2 py-0.5 text-xs font-bold text-white dark:bg-indigo-300 dark:text-indigo-950">Сегодня</span>'
+      : '';
+    return card + '<h3 class="flex flex-wrap items-center justify-between gap-1 font-semibold capitalize">' +
+      weekScheduleDateFormat.format(new Date(date)) + badge + '</h3>' + (events.length
         ? '<ul>' + events.map(event => scheduleEventMarkup(event)).join('') + '</ul>'
         : '<p class="text-slate-500">Нет событий</p>') + '</div>';
   }).join('') : '';

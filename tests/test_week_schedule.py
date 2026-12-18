@@ -46,6 +46,24 @@ class WeekSchedule(unittest.TestCase):
             return route.fulfill(headers=headers, json=WEEK)
         return sync.SyncImport.route(self, route)
 
+    def test_current_day_moves_at_midnight_and_only_marks_current_week(self):
+        data = dict(sync.STUB, weekSchedules=[
+            {'weekStart': monday, 'events': []} for monday in ('2026-12-14', '2026-12-21')
+        ])
+        p = self.open(data, cloud=False, clock_time='2026-12-18T23:59:30+03:00')
+        today = p.locator('#weekScheduleDays > [aria-current="date"]')
+        self.assertEqual(today.count(), 1)
+        self.assertIn('пятница', today.inner_text().lower())
+        p.clock.fast_forward(31000)
+        self.assertEqual(today.count(), 1)
+        self.assertIn('суббота', today.inner_text().lower())
+        p.locator('#weekScheduleNext').click()
+        self.assertEqual(p.locator('#weekScheduleDays h3').count(), 7)
+        self.assertEqual(today.count(), 0)
+        p.locator('#weekScheduleCurrent').click()
+        self.assertEqual(today.count(), 1)
+        self.assertFalse(self.errors, self.errors)
+
     def test_mobile_photo_import_preview_then_persist(self):
         self.photo_calls = []
         data = {
@@ -88,7 +106,8 @@ class WeekSchedule(unittest.TestCase):
         p.locator('#mobileScheduleToggle').click()
         schedule = p.locator('#weekSchedule')
         self.assertEqual(schedule.locator('#weekScheduleDays h3:visible').count(), 7)
-        self.assertEqual(schedule.get_by_text('Сегодня', exact=True).count(), 0)
+        friday_marker = schedule.locator('[aria-current="date"]').get_by_text("Сегодня", exact=True)
+        self.assertEqual(friday_marker.count(), 1)
         self.assertEqual(schedule.get_by_text('Ближайшее путешествие', exact=True).count(), 0)
         self.assertEqual(schedule.get_by_text('Вся неделя', exact=True).count(), 0)
         friday = schedule.locator('#weekScheduleDays > div').filter(has_text='пятница')
