@@ -143,15 +143,15 @@ function selectedScheduleWeek() {
 function renderWeekSchedule() {
   const monday = selectedScheduleWeek();
   const isCurrent = monday === scheduleMonday(state.simulatedToday);
-  const sunday = scheduleShift(monday, 6);
+  const friday = scheduleShift(monday, 4);
   const week = state.weekSchedules?.find(entry => entry.weekStart === monday);
-  weekScheduleField('Dates').textContent = formatShortDate(monday) + ' – ' + formatHumanDate(sunday);
+  weekScheduleField('Dates').textContent = formatShortDate(monday) + ' – ' + formatHumanDate(friday);
   weekScheduleField('Edit').hidden = !week;
   weekScheduleField('Current').hidden = isCurrent;
   weekScheduleField('Summary').innerHTML = week
     ? (week.theme ? '<p class="font-bold">' + escapeHtml(week.theme) + '</p>' : '')
     : '<p class="text-slate-500">Расписание на эту неделю ещё не добавлено.</p>';
-  weekScheduleField('Days').innerHTML = week ? Array.from({ length: 7 }, (_, index) => {
+  weekScheduleField('Days').innerHTML = week ? Array.from({ length: 5 }, (_, index) => {
     const date = scheduleShift(monday, index);
     const events = week.events.filter(event => event.date === date);
     const today = date === state.simulatedToday;
