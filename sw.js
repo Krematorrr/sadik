@@ -12,8 +12,8 @@ firebase.initializeApp({
 
 firebase.messaging();
 
-const CACHE_NAME = 'uley-pwa-v16';
-const SHELL = ['./index.html', './app.js?v=14', './week-schedule.js?v=4', './manifest.json', './icon.jpg'];
+const CACHE_NAME = 'uley-pwa-v17';
+const SHELL = ['./index.html', './app.js?v=14', './week-schedule.js?v=5', './manifest.json', './icon.jpg'];
 const CDN = new Set(['https://cdn.tailwindcss.com/']);
 const scopeUrl = path => new URL(path, self.registration.scope).href;
 const SHELL_URLS = new Set(SHELL.map(scopeUrl));

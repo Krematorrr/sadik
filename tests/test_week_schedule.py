@@ -46,6 +46,29 @@ class WeekSchedule(unittest.TestCase):
             return route.fulfill(headers=headers, json=WEEK)
         return sync.SyncImport.route(self, route)
 
+    def test_week_status_changes_on_monday(self):
+        data = dict(sync.STUB, weekSchedules=[{'weekStart': '2026-12-21', 'events': []}])
+        p = self.open(data, mobile=True, cloud=False, clock_time='2026-12-20T23:59:30+03:00')
+        p.set_viewport_size({'width': 320, 'height': 800})
+        p.locator('#mobileScheduleToggle').click()
+        status = p.locator('#weekSchedulePeriodLabel')
+        back = p.get_by_role('button', name='Вернуться к текущей неделе')
+        self.assertEqual(status.inner_text(), 'Текущая неделя')
+        self.assertFalse(back.is_visible())
+        for action, expected in [('Prev', 'Предыдущая неделя'), ('Prev', 'Прошедшая неделя'),
+                                 ('Current', 'Текущая неделя'), ('Next', 'Следующая неделя'),
+                                 ('Next', 'Будущая неделя'), ('Prev', 'Следующая неделя')]:
+            p.locator('#weekSchedule' + action).click()
+            self.assertEqual(status.inner_text(), expected)
+        self.assertTrue(back.is_visible())
+        self.assertLessEqual(back.bounding_box()['x'] + back.bounding_box()['width'], 320)
+        self.assertIn('21.12', p.locator('#weekScheduleDates').inner_text())
+        p.clock.fast_forward(31000)
+        self.assertEqual(status.inner_text(), 'Текущая неделя')
+        self.assertFalse(back.is_visible())
+        self.assertIn('понедельник', p.locator('#weekScheduleDays [aria-current]').inner_text().lower())
+        self.assertFalse(self.errors, self.errors)
+
     def test_current_day_moves_at_midnight_and_only_marks_current_week(self):
         data = dict(sync.STUB, weekSchedules=[
             {'weekStart': monday, 'events': []} for monday in ('2026-12-14', '2026-12-21')
@@ -131,7 +154,7 @@ class WeekSchedule(unittest.TestCase):
         self.assertFalse(photo.is_visible())
         self.assertEqual(schedule.locator('#weekScheduleDays h3').count(), 0)
         self.wait_text(p, '#weekScheduleSummary', 'ещё не добавлено')
-        p.get_by_role('button', name='Текущая').click()
+        p.get_by_role('button', name='Вернуться к текущей неделе').click()
         photo.wait_for(state='visible')
         self.assertFalse(self.errors, self.errors)
 

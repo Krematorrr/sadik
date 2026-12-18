@@ -155,8 +155,11 @@
                 <button type="button" id="weekSchedulePrev" class="rounded-lg px-2 py-1" aria-label="Предыдущая неделя">‹</button>
                 <span id="weekScheduleDates" class="font-medium"></span>
                 <button type="button" id="weekScheduleNext" class="rounded-lg px-2 py-1" aria-label="Следующая неделя">›</button>
-                <button type="button" id="weekScheduleCurrent" class="rounded-lg px-2 py-1 text-xs text-indigo-600 dark:text-indigo-300" hidden>Текущая</button>
               </nav>
+              <div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
+                <span id="weekSchedulePeriodLabel" role="status" class="rounded-full px-2.5 py-1 font-semibold"></span>
+                <button type="button" id="weekScheduleCurrent" class="rounded-lg border border-slate-300 px-3 py-2 font-semibold text-indigo-700 dark:border-slate-600 dark:text-indigo-300" hidden>Вернуться к текущей неделе</button>
+              </div>
               <div id="weekScheduleSummary" class="mt-2 space-y-2 text-sm"></div>
               <button type="button" id="weekSchedulePhoto" class="mt-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold dark:border-slate-700" aria-haspopup="dialog" aria-controls="weekSchedulePhotoDialog" hidden>Открыть исходное фото</button>
               <div id="weekScheduleDays" class="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3"></div>
@@ -706,7 +709,7 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
-  <script src="./week-schedule.js?v=4" defer></script>
+  <script src="./week-schedule.js?v=5" defer></script>
   <script src="./app.js?v=14" defer></script>
 </body>
 </html>

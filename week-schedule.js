@@ -142,7 +142,22 @@ function selectedScheduleWeek() {
 
 function renderWeekSchedule() {
   const monday = selectedScheduleWeek();
-  const isCurrent = monday === scheduleMonday(state.simulatedToday);
+  const currentMonday = scheduleMonday(state.simulatedToday);
+  const isCurrent = monday === currentMonday;
+  const status = weekScheduleField('PeriodLabel');
+  if (isCurrent) {
+    status.textContent = 'Текущая неделя';
+    displayedScheduleWeek = '';
+  } else if (monday > currentMonday) {
+    status.textContent = monday === scheduleShift(currentMonday, 7) ? 'Следующая неделя' : 'Будущая неделя';
+  } else {
+    status.textContent = monday === scheduleShift(currentMonday, -7) ? 'Предыдущая неделя' : 'Прошедшая неделя';
+  }
+  status.className = 'rounded-full px-2.5 py-1 font-semibold ' + (isCurrent
+    ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-100'
+    : monday > currentMonday
+      ? 'bg-blue-100 text-blue-900 dark:bg-blue-900 dark:text-blue-100'
+      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200');
   const friday = scheduleShift(monday, 4);
   const week = state.weekSchedules?.find(entry => entry.weekStart === monday);
   weekScheduleField('Dates').textContent = formatShortDate(monday) + ' – ' + formatHumanDate(friday);
