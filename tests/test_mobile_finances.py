@@ -59,6 +59,7 @@ class MobileFinances(unittest.TestCase):
         ]
         p = self.open(data, cloud=False, clock_time='2026-12-15T10:00:00+03:00')
         p.locator('[onclick="togglePaidStatus(2, event)"]').click()
+        p.locator("#paymentForm button[type=submit]").click()
         saved = self.stored(p)
         self.assertNotIn('paidOn', saved['subscriptions'][0])
         self.assertEqual(saved['subscriptions'][1]['paidOn'], '2026-12-15')
@@ -90,6 +91,7 @@ class MobileFinances(unittest.TestCase):
         p = self.open(data, cloud=False, clock_time='2026-12-28T10:00:00+03:00')
         p.locator('#deskNav-english').click()
         p.evaluate('toggleEngSubPaidAll(8)')
+        p.locator("#paymentForm button[type=submit]").click()
         first = self.stored(p)['english']['subscriptions'][0]['lessons'][0]
         self.assertEqual((first['paidOn'], first['paymentAmount']), ('2026-12-28', 2800.5))
         p.locator('button[onclick="toggleEngLessonCancel(8, 41)"]:visible').click()
@@ -213,4 +215,90 @@ class MobileFinances(unittest.TestCase):
         self.confirm=False
         p.get_by_role('button',name='Сохранить дату').click()
         self.assertEqual(self.stored(p)['subscriptions'][0]['paidOn'],'2026-11-30')
+        self.assertFalse(self.errors,self.errors)
+
+    def save_payment(self, p, date):
+        p.locator('#paymentDate').fill(date)
+        p.locator('#paymentForm button[type=submit]').click()
+
+    def test_garden_payment_cancel_future_and_backdate(self):
+        data=copy.deepcopy(sync.STUB)
+        data['subscriptions'][0]['isPaid']=False
+        p=self.open(data,cloud=False)
+        b=p.locator('[onclick="togglePaidStatus(1, event)"]')
+        b.click()
+        self.assertEqual(p.locator('#paymentDate').input_value(),'2026-10-12')
+        self.save_payment(p,'2026-10-13')
+        self.assertTrue(p.locator('#paymentDialog').is_visible())
+        p.locator('#paymentForm button[type=button]').click()
+        self.assertFalse(self.stored(p)['subscriptions'][0]['isPaid'])
+        b.click()
+        self.save_payment(p,'2026-09-29')
+        p.reload()
+        self.assertEqual(self.stored(p)['subscriptions'][0]['paidOn'],'2026-09-29')
+        p.locator('#deskNav-analytics').click()
+        self.assertEqual(self.money(p,'garden-paid'),'0₽')
+        p.get_by_role('button',name='Предыдущий период').click()
+        self.assertEqual(self.money(p,'garden-paid'),'28800₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_mobile_lesson_then_whole_package_date(self):
+        data=self.finance_data()
+        for l in data['english']['subscriptions'][0]['lessons']:
+            l['isPaid']=False
+            del l['paidOn'],l['paymentAmount']
+        p=self.open(data,cloud=False,mobile=True,clock_time='2026-12-10T10:00:00+03:00')
+        p.locator('#mobNav-english').click()
+        p.locator('[onclick="toggleEngLessonPaid(9, 1)"]:visible').click()
+        self.save_payment(p,'2026-11-29')
+        p.locator('[onclick="toggleEngSubPaidAll(9)"]:visible').click()
+        self.save_payment(p,'2026-12-03')
+        def dates():
+            return [l['paidOn'] for l in self.stored(p)['english']['subscriptions'][0]['lessons']]
+        self.assertEqual(dates(),['2026-11-29']+['2026-12-03']*7)
+        p.locator('#mobNav-analytics').click()
+        self.assertEqual(self.money(p,'english-paid'),'4900₽')
+        p.get_by_text('Дата оплаты абонемента английского',exact=True).click()
+        self.confirm=False
+        p.locator('[data-package-date]').click()
+        self.save_payment(p,'2026-11-30')
+        self.assertEqual(dates()[0],'2026-11-29')
+        self.confirm=True
+        p.locator('[data-package-date]').click()
+        self.save_payment(p,'2026-11-30')
+        self.assertEqual(dates(),['2026-11-30']*8)
+        self.assertEqual(self.money(p,'english-paid'),'0₽')
+        p.get_by_role('button',name='Предыдущий период').click()
+        self.assertEqual(self.money(p,'english-paid'),'5600₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_legacy_package_with_replacement(self):
+        data=self.finance_data()
+        for l in data['english']['subscriptions'][0]['lessons']:
+            del l['paidOn'],l['paymentAmount']
+        p=self.open(data,cloud=False,clock_time='2026-12-10T10:00:00+03:00')
+        p.evaluate('toggleEngLessonCancel(9,8)')
+        p.locator('#deskNav-analytics').click()
+        p.get_by_text('Дата оплаты абонемента английского',exact=True).click()
+        p.locator('[data-package-date]').click()
+        self.save_payment(p,'2026-12-01')
+        lessons=self.stored(p)['english']['subscriptions'][0]['lessons']
+        self.assertNotIn('paidOn',next(l for l in lessons if l['id']==8))
+        self.assertEqual(next(l for l in lessons if l.get('replacementFor')==8)['paidOn'],'2026-12-01')
+        self.assertEqual(self.money(p,'english-paid'),'5600₽')
+        self.assertEqual(self.money(p,'undated'),'0₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_new_quick_payment_dates(self):
+        data=self.finance_data()
+        p=self.open(data,cloud=False,clock_time='2026-12-23T15:00:00+03:00')
+        p.locator('[onclick^=quickPayGarden]').click()
+        self.save_payment(p,'2026-12-21')
+        self.assertEqual(self.stored(p)['subscriptions'][1]['paidOn'],'2026-12-21')
+        p.locator('#deskNav-english').click()
+        p.locator('[onclick^=quickPayEnglish]').click()
+        self.save_payment(p,'2026-12-22')
+        subs=self.stored(p)['english']['subscriptions']
+        self.assertEqual([l['paidOn'] for l in subs[1]['lessons']],['2026-12-22']*8)
+        self.assertEqual(subs[0]['lessons'][0]['paidOn'],'2026-12-01')
         self.assertFalse(self.errors,self.errors)

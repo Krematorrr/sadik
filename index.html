@@ -500,6 +500,19 @@
     </div>
   </div>
 
+  <dialog id="paymentDialog" aria-labelledby="paymentTitle" class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 backdrop:bg-slate-950/60 shadow-xl">
+    <form id="paymentForm" class="space-y-4">
+      <h3 id="paymentTitle" class="font-bold text-lg"></h3>
+      <p id="paymentHint" class="text-sm text-slate-600 dark:text-slate-300"></p>
+      <label class="block text-sm font-semibold">Дата оплаты
+        <input id="paymentDate" type="date" required min="1900-01-01" class="mt-1 block w-full min-w-0 rounded-xl border border-slate-400 bg-transparent p-3 dark:[color-scheme:dark]">
+      </label>
+      <div class="flex gap-2 text-sm font-semibold">
+        <button type="button" onclick="this.closest('dialog').close()" class="flex-1 rounded-xl border border-slate-400 p-3">Отмена</button>
+        <button type="submit" class="flex-1 rounded-xl bg-indigo-600 p-3 text-white">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="saturdayDialog" aria-labelledby="saturdayTitle" class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 backdrop:bg-slate-950/60 shadow-xl">
     <form id="saturdayForm" onsubmit="saveSaturday(event)" class="space-y-4">
       <div class="flex items-center justify-between">
@@ -710,6 +723,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
   <script src="./week-schedule.js?v=5" defer></script>
-  <script src="./app.js?v=15" defer></script>
+  <script src="./app.js?v=16" defer></script>
 </body>
 </html>

@@ -51,14 +51,59 @@ function hasDatedPayment(record) {
     Number.isFinite(record.paymentAmount) && record.paymentAmount >= 0;
 }
 
-function markPaidRecord(record, paid, amount) {
+function choosePaymentDate(title, apply, hint = 'Укажите день, когда внесли оплату.', initial = '') {
+  const dialog = document.getElementById('paymentDialog');
+  const input = document.getElementById('paymentDate');
+  const form = document.getElementById('paymentForm');
+  document.getElementById('paymentTitle').textContent = title;
+  document.getElementById('paymentHint').textContent = hint;
+  input.max = toISODate(new Date());
+  input.value = initial || input.max;
+  const snapshot = JSON.stringify([state.subscriptions, state.english, state.startDate, state.exceptions]);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const date = input.value;
+    if (!form.reportValidity() || !scheduleISO(date) || date > toISODate(new Date())) return;
+    if (snapshot !== JSON.stringify([state.subscriptions, state.english, state.startDate, state.exceptions])) {
+      dialog.close();
+      alert('Данные изменились. Откройте оплату ещё раз.');
+      return;
+    }
+    dialog.close();
+    apply(date);
+  };
+  dialog.onclose = () => { if (!dialog.open) form.onsubmit = null; };
+  dialog.showModal();
+}
+
+function setEnglishPackageDate(id) {
+  const sub = enrichEnglishSubscriptions().find(s => s.id === id);
+  if (!sub || !sub.isFullyPaid) return;
+  const rows = englishPaymentRows(sub);
+  const dates = new Set(rows.map(r => r.date));
+  const title = 'Английский · абонемент №' + sub.index;
+  choosePaymentDate(title, date => {
+    if (dates.size > 1 && !confirm('Заменить разные даты оплаты всех уроков одной датой ' + formatHumanDate(date) + '?')) return;
+    const next = structuredClone(state);
+    const target = next.english.subscriptions.find(s => s.id === id);
+    for (const row of rows) {
+      const lesson = target.lessons.find(l => l.id === row.lesson);
+      lesson.paidOn = date;
+      lesson.paymentAmount = row.amount;
+    }
+    saveState(next);
+  }, 'Одна дата для всех оплаченных уроков этого абонемента, включая оплаты за другие месяцы. Общая сумма останется прежней.',
+  dates.size === 1 ? rows[0].date : '');
+}
+
+function markPaidRecord(record, paid, amount, paidOn) {
   const wasPaid = record.isPaid === true;
   record.isPaid = paid;
   if (!paid) {
     delete record.paidOn;
     delete record.paymentAmount;
   } else if (!wasPaid) {
-    record.paidOn = toISODate(new Date());
+    record.paidOn = paidOn || toISODate(new Date());
     record.paymentAmount = roundMoney(Math.max(0, Number(amount) || 0));
   }
 }
@@ -87,7 +132,7 @@ function englishPaymentAmounts(sub, targetCount) {
   return {active, marked, fullyMarked, paidAmount: roundMoney(snapshots + undated)};
 }
 
-function markEnglishLessonPaid(sub, lesson, paid) {
+function markEnglishLessonPaid(sub, lesson, paid, paidOn) {
   if (!paid || lesson.isPaid) {
     markPaidRecord(lesson, paid, 0);
     return;
@@ -97,7 +142,7 @@ function markEnglishLessonPaid(sub, lesson, paid) {
   const price = sub.price || 5600;
   const remaining = Math.max(0, roundMoney(price - paidAmount));
   const unit = roundMoney(price / targetCount);
-  markPaidRecord(lesson, true, marked.length + 1 === active.length ? remaining : Math.min(unit, remaining));
+  markPaidRecord(lesson, true, marked.length + 1 === active.length ? remaining : Math.min(unit, remaining), paidOn);
 }
 
 function formatHumanDate(isoStr) {
@@ -778,27 +823,35 @@ function showAllEngHiddenSubs() {
   saveState();
 }
 
-function toggleEngLessonPaid(subId, lessonId) {
+function toggleEngLessonPaid(subId, lessonId, paidOn) {
   const sub = state.english.subscriptions.find(s => s.id === subId);
   if (!sub) return;
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (!lesson || lesson.status === 'canceled') return;
 
-  markEnglishLessonPaid(sub, lesson, !lesson.isPaid);
+  if (!lesson.isPaid && !paidOn) {
+    return choosePaymentDate('Урок ' + formatHumanDate(lesson.date), date => toggleEngLessonPaid(subId, lessonId, date));
+  }
+  markEnglishLessonPaid(sub, lesson, !lesson.isPaid, paidOn);
   const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
   sub.isPaid = activeLessons.length > 0 && activeLessons.every(l => l.isPaid);
   saveState();
 }
 
-function toggleEngSubPaidAll(subId) {
+function toggleEngSubPaidAll(subId, paidOn) {
   const sub = state.english.subscriptions.find(s => s.id === subId);
   if (!sub) return;
   const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
   const allPaid = activeLessons.length > 0 && activeLessons.every(l => l.isPaid);
+  if (!activeLessons.length) return;
+  if (!allPaid && !paidOn) {
+    return choosePaymentDate('Английский · оплата абонемента', date => toggleEngSubPaidAll(subId, date),
+      'Дата будет указана только для ещё не оплаченных уроков.');
+  }
   const nextState = !allPaid;
 
   sub.lessons.forEach(l => {
-    if (l.status !== 'canceled') markEnglishLessonPaid(sub, l, nextState);
+    if (l.status !== 'canceled') markEnglishLessonPaid(sub, l, nextState, paidOn);
   });
   sub.isPaid = nextState;
   saveState();
@@ -922,7 +975,7 @@ function addEnglishSubscription() {
   saveState();
 }
 
-function appendEnglishSubscription(isPaid) {
+function appendEnglishSubscription(isPaid, paidOn) {
   const subs = state.english.subscriptions;
   const nextId = subs.length > 0 ? Math.max(...subs.map(s => s.id)) + 1 : 1;
   const targetCount = state.english.lessonsPerSub || 8;
@@ -948,7 +1001,7 @@ function appendEnglishSubscription(isPaid) {
 
   if (isPaid) {
     const draft = {price: state.english.defaultPrice || 5600, lessons: newLessons};
-    newLessons.forEach(l => markEnglishLessonPaid(draft, l, true));
+    newLessons.forEach(l => markEnglishLessonPaid(draft, l, true, paidOn));
   }
   subs.push({
     id: nextId,
@@ -1091,6 +1144,16 @@ function deleteExpenseFromEdit() {
 // 6. АНАЛИТИКА И ФИНАНСЫ (КОНТЕКСТНЫЙ УЧЕТ + DUAL PROGRESS)
 // =========================================================================
 let trendMonths = 6;
+function englishPaymentRows(s) {
+  const rows = s.enrichedLessons.filter(l=>l.isPaid && (l.paidOn || l.status !== 'canceled'));
+  const dated = rows.filter(l=>l.paidOn);
+  const legacy = rows.filter(l=>!l.paidOn);
+  const rest = roundMoney(s.paidAmount - dated.reduce((n,l)=>n+l.paymentAmount,0));
+  const split = (price, n, i) => roundMoney(roundMoney(price*(i+1)/n) - roundMoney(price*i/n));
+  return rows.map(l=>({date:l.paidOn || '',amount:l.paymentAmount ?? split(rest,legacy.length,legacy.indexOf(l)),
+    id:s.id,lesson:l.id,detail:'Урок ' + formatHumanDate(l.date)}));
+}
+
 function financeModel(subStats, engStats, dayMap) {
   const today = state.simulatedToday;
   const garden = analFilter !== 'english', english = analFilter !== 'garden';
@@ -1115,14 +1178,9 @@ function financeModel(subStats, engStats, dayMap) {
       s.isPaid ? [{date:s.paidOn || '',amount:s.paymentAmount ?? s.price,id:s.id}] : []);
   }
   if (english) for (const s of engStats) {
-    const rows = s.enrichedLessons.filter(l=>l.isPaid && (l.paidOn || l.status !== 'canceled'));
-    const dated = rows.filter(l=>l.paidOn);
-    const legacy = rows.filter(l=>!l.paidOn);
-    const rest = roundMoney(s.paidAmount - dated.reduce((n,l)=>n+l.paymentAmount,0));
     addPackage(s,'english',state.english.lessonsPerSub || 8,
       s.enrichedLessons.filter(l=>l.effectiveCompleted && l.date<=today).map(l=>l.date),
-      rows.map(l=>({date:l.paidOn || '',amount:l.paymentAmount ?? split(rest,legacy.length,legacy.indexOf(l)),
-        id:s.id,lesson:l.id,detail:'Урок ' + formatHumanDate(l.date)})));
+      englishPaymentRows(s));
   }
   if (garden) for (const e of state.extraExpenses) {
     const row = {date:e.date,amount:e.amount,id:e.id,kind:e.saturday?'hourly':'extra',
@@ -1266,13 +1324,24 @@ function renderAnalytics(subStats, engStats, dayMap) {
     ${plan.some(r=>!r.date) ? fold('Без даты начала',listing(plan.filter(r=>!r.date))) : ''}
     <p class="${muted}">На ${formatHumanDate(today)}. Продления оценены по текущим тарифам на первый день нового пакета, с учётом отмеченных исключений. Английский по вторникам и четвергам. Фактическая дата оплаты может отличаться.</p>
     ${plan.some(r=>r.date>=monthStart(today,2)) ? fold('Позднее',listing(plan.filter(r=>r.date>=monthStart(today,2)))) : ''}</section>`;
+  const paidPackages = m.english ? engStats.filter(s=>s.isFullyPaid) : [];
+  const packageEditor = paidPackages.length ? fold('Дата оплаты абонемента английского',
+    paidPackages.map(s=>{
+      const dates = new Set(englishPaymentRows(s).map(r=>r.date));
+      const date = dates.size===1 ? formatHumanDate([...dates][0]) : 'Разные даты';
+      return `<button class="${button} block w-full text-left text-sm mb-2" data-package-date="${s.index-1}">
+        <b>Абонемент №${s.index} · ${money(s.paidAmount)}</b><br>
+        ${formatHumanDate(s.startDate)} – ${formatHumanDate(s.endDate)}<br>
+        <span class="text-indigo-700 dark:text-indigo-300">${date} · Изменить дату</span></button>`;
+    }).join('')) : '';
   el.innerHTML = summary+
     `<p class="${muted}">Услуги рассчитаны по цене пакета и посещениям с учётом почасовых суббот. Допрасходы входят только в платежи. Остатки рассчитаны по сохранённым данным.</p>`+
     (m.garden?direction('garden','Сад'):'')+(m.english?direction('english','Английский'):'')+
-    fold('История операций · '+history.length,history.map(entry).join('') || 'Нет платежей за период')+
+    packageEditor+fold('История операций · '+history.length,history.map(entry).join('') || 'Нет платежей за период')+
     fold('Без даты · <span data-metric="undated">'+money(sum(undated))+'</span>',
       `<p class="${muted}">Оценка по старым отметкам. Укажите дату, чтобы включить платёж в месяц.</p>`+undated.map(entry).join(''))+
     (analPeriodType==='all'?row('Всего с оплатами без даты',money(paid+sum(undated)),'all-paid'):'')+chart+budget;
+  el.querySelectorAll('[data-package-date]').forEach(b=>b.onclick=()=>setEnglishPackageDate(engStats[b.dataset.packageDate].id));
   el.querySelectorAll('[data-payment]').forEach(form=>form.onsubmit=e=>{
     e.preventDefault();
     changePaymentDate(allRows[form.dataset.payment],form.querySelector('input').value);
@@ -1511,10 +1580,15 @@ function toggleDayStatus(isoDate) {
   saveState();
 }
 
-function togglePaidStatus(subId, event) {
+function togglePaidStatus(subId, event, paidOn) {
   if (event) event.stopPropagation();
   const sub = state.subscriptions.find(s => s.id === subId);
-  if (sub) { markPaidRecord(sub, !sub.isPaid, sub.price); saveState(); }
+  if (!sub) return;
+  if (!sub.isPaid && !paidOn) {
+    return choosePaymentDate('Сад · оплата периода', date => togglePaidStatus(subId, null, date));
+  }
+  markPaidRecord(sub, !sub.isPaid, sub.price, paidOn);
+  saveState();
 }
 
 function hideSubscription(subId, event) {
@@ -1539,7 +1613,8 @@ function restoreSingleSubscription(subId) {
   }
 }
 
-function addArchivePeriod(type) {
+function addArchivePeriod(type, paidOn) {
+  if (type === 'garden' && !paidOn) return choosePaymentDate('Сад · архивный период', date => addArchivePeriod(type, date));
   if (type === 'garden') {
     if (!state.subscriptions) state.subscriptions = [];
     let curD = new Date(state.startDate + 'T00:00:00');
@@ -1565,7 +1640,7 @@ function addArchivePeriod(type) {
 
     state.startDate = toISODate(curD);
     state.subscriptions.unshift({
-      id: nextId,
+      id: nextId, paidOn, paymentAmount: state.defaultPrice || 28800,
       price: state.defaultPrice || 28800,
       isPaid: true,
       hiddenManually: false,
@@ -1655,7 +1730,7 @@ function addSubscription() {
   saveState();
 }
 
-function appendGardenPeriod(isPaid) {
+function appendGardenPeriod(isPaid, paidOn) {
   if (!state.subscriptions) state.subscriptions = [];
 
   // Генерируем аккуратный порядковый ID (1, 2, 3...), игнорируя старые 13-значные таймстампы
@@ -1671,7 +1746,7 @@ function appendGardenPeriod(isPaid) {
     hiddenManually: false,
     forceShow: false
   };
-  markPaidRecord(sub, isPaid, sub.price);
+  markPaidRecord(sub, isPaid, sub.price, paidOn);
   state.subscriptions.push(sub);
 }
 
@@ -1887,32 +1962,35 @@ function checkEnglishNotifications(engStats) {
   }
 }
 
-function quickPayGarden(subId, payNext) {
+function quickPayGarden(subId, payNext = false, paidOn) {
+  if (!paidOn) return choosePaymentDate('Сад · оплата периода', date => quickPayGarden(subId, payNext, date));
   const subs = state.subscriptions;
   const index = subs.findIndex(s => String(s.id) === subId);
   if (index < 0) return;
 
   const sub = subs[index + Number(payNext)];
   if (sub) {
-    markPaidRecord(sub, true, sub.price);
+    markPaidRecord(sub, true, sub.price, paidOn);
   } else {
-    appendGardenPeriod(true);
+    appendGardenPeriod(true, paidOn);
   }
   saveState();
   render();
 }
 
-function quickPayEnglish(subId, payNext = false) {
+function quickPayEnglish(subId, payNext = false, paidOn) {
+  if (!paidOn) return choosePaymentDate('Английский · оплата абонемента', date => quickPayEnglish(subId, payNext, date),
+    'Дата будет указана только для ещё не оплаченных уроков.');
   const subs = state.english.subscriptions;
   const index = subs.findIndex(s => String(s.id) === subId);
   if (index < 0) return;
 
   const sub = subs[index + Number(payNext)];
   if (sub) {
-    sub.lessons.forEach(l => { if (l.status !== 'canceled') markEnglishLessonPaid(sub, l, true); });
+    sub.lessons.forEach(l => { if (l.status !== 'canceled') markEnglishLessonPaid(sub, l, true, paidOn); });
     sub.isPaid = true;
   } else {
-    appendEnglishSubscription(true);
+    appendEnglishSubscription(true, paidOn);
   }
   saveState();
   render();
@@ -2583,7 +2661,7 @@ function render() {
             ${isCanceled ? '—' : `<button onclick="toggleEngLessonAttended(${es.id}, ${l.id})" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${isDone ? 'bg-emerald-500 text-white border-emerald-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'}">${isDone ? '✓ Проведено' : '⏳ План'}</button>`}
           </td>
           <td class="py-2.5 px-3 text-center">
-            ${isCanceled ? '—' : `<button onclick="toggleEngLessonPaid(${es.id}, ${l.id})" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${l.isPaid ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm' : 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-700/50'}">${l.isPaid ? `💳 Оплачен (${l.unitPrice} ₽)` : `Не оплачен`}</button>`}
+            ${isCanceled ? '—' : `<button onclick="toggleEngLessonPaid(${es.id}, ${l.id})" class="px-2.5 py-1 rounded-lg text-xs font-extrabold border transition ${l.isPaid ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm' : 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-700/50'}">${l.isPaid ? `💳 Оплачен (${l.paymentAmount ?? l.unitPrice} ₽) ${l.paidOn ? formatHumanDate(l.paidOn) : ''}` : `Не оплачен`}</button>`}
           </td>
           <td class="py-2.5 px-3">
             <input type="text" value="${escapeHtml(l.note)}" placeholder="Примечание..." onchange="changeEngLessonNote(${es.id}, ${l.id}, this.value)"
@@ -2615,7 +2693,7 @@ function render() {
             ${isCanceled ? '' : `
               <div class="flex items-center gap-1">
                 <button onclick="toggleEngLessonAttended(${es.id}, ${l.id})" class="px-2 py-1 rounded-lg text-[11px] font-extrabold border transition ${isDone ? 'bg-emerald-500 text-white border-emerald-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'}">${isDone ? '✓ Был' : '⏳ План'}</button>
-                <button onclick="toggleEngLessonPaid(${es.id}, ${l.id})" class="px-2 py-1 rounded-lg text-[11px] font-extrabold border transition ${l.isPaid ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-700/50'}">${l.isPaid ? `💳 ${l.unitPrice}₽` : 'Не опл.'}</button>
+                <button onclick="toggleEngLessonPaid(${es.id}, ${l.id})" class="px-2 py-1 rounded-lg text-[11px] font-extrabold border transition ${l.isPaid ? 'bg-indigo-600 text-white border-indigo-700' : 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-400 border-rose-200 dark:border-rose-700/50'}">${l.isPaid ? `💳 ${l.paymentAmount ?? l.unitPrice}₽ ${l.paidOn ? formatHumanDate(l.paidOn) : ''}` : 'Не опл.'}</button>
               </div>
             `}
           </div>
@@ -2710,6 +2788,7 @@ function render() {
                 ${sub.isPast ? `<span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-400">Завершен ✓</span>` : ''}
               </div>
               <h3 class="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white mt-1">${formatHumanDate(sub.startDate)} — ${formatHumanDate(sub.endDate)}</h3>
+              ${sub.paidOn ? `<p class="text-xs text-emerald-700 dark:text-emerald-300">Оплата ${formatHumanDate(sub.paidOn)}</p>` : ''}
             </div>
             <div class="flex items-center gap-1">
               <button onclick="togglePaidStatus(${sub.id}, event)" class="px-2 py-0.5 rounded-full text-[11px] font-bold border ${paidBadge}">${sub.isPaid ? '✓ Оплачен' : 'Не оплачен'}</button>
