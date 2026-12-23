@@ -258,7 +258,8 @@ class MobileFinances(unittest.TestCase):
         self.assertEqual(dates(),['2026-11-29']+['2026-12-03']*7)
         p.locator('#mobNav-analytics').click()
         self.assertEqual(self.money(p,'english-paid'),'4900₽')
-        p.get_by_text('Дата оплаты абонемента английского',exact=True).click()
+        p.get_by_text('История операций',exact=False).first.click()
+        p.locator('[data-english-group="history"] > summary').click()
         self.confirm=False
         p.locator('[data-package-date]').click()
         self.save_payment(p,'2026-11-30')
@@ -279,7 +280,8 @@ class MobileFinances(unittest.TestCase):
         p=self.open(data,cloud=False,clock_time='2026-12-10T10:00:00+03:00')
         p.evaluate('toggleEngLessonCancel(9,8)')
         p.locator('#deskNav-analytics').click()
-        p.get_by_text('Дата оплаты абонемента английского',exact=True).click()
+        p.get_by_text('Без даты ·',exact=False).first.click()
+        p.locator('[data-english-group="legacy"] > summary').click()
         p.locator('[data-package-date]').click()
         self.save_payment(p,'2026-12-01')
         lessons=self.stored(p)['english']['subscriptions'][0]['lessons']
@@ -301,4 +303,47 @@ class MobileFinances(unittest.TestCase):
         subs=self.stored(p)['english']['subscriptions']
         self.assertEqual([l['paidOn'] for l in subs[1]['lessons']],['2026-12-22']*8)
         self.assertEqual(subs[0]['lessons'][0]['paidOn'],'2026-12-01')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_grouped_legacy_dates_keep_existing_payment(self):
+        data = self.finance_data()
+        for l in data['english']['subscriptions'][0]['lessons'][1:]:
+            del l['paidOn'], l['paymentAmount']
+        p=self.open(data,cloud=False,mobile=True,clock_time='2026-12-23T10:00:00+03:00')
+        p.locator('#mobNav-analytics').click()
+        p.get_by_text('Без даты ·',exact=False).first.click()
+        group=p.locator('[data-english-group="legacy"]')
+        self.assertEqual(group.count(),1)
+        self.assertIn('4900₽',''.join(group.inner_text().split()))
+        group.locator('> summary').click()
+        group.get_by_text('По занятиям',exact=True).click()
+        self.assertEqual(group.locator('form[data-payment]').count(),7)
+        group.locator('[data-missing]').click()
+        self.save_payment(p,'2026-11-30')
+        lessons=self.stored(p)['english']['subscriptions'][0]['lessons']
+        self.assertEqual(lessons[0]['paidOn'],'2026-12-01')
+        self.assertEqual(self.money(p,'english-paid'),'700₽')
+        self.assertEqual(self.money(p,'undated'),'0₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_pay_lesson_and_rest_from_analytics(self):
+        data=self.finance_data()
+        for l in data['english']['subscriptions'][0]['lessons']:
+            l['isPaid']=False
+            del l['paidOn'],l['paymentAmount']
+        p=self.open(data,cloud=False,mobile=True,clock_time='2026-12-23T10:00:00+03:00')
+        p.locator('#mobNav-analytics').click()
+        p.get_by_text('Другие абонементы английского').click()
+        p.locator('summary').filter(has_text='К оплате').first.click()
+        p.get_by_text('Оплатить отдельный урок').click()
+        p.locator('[data-pay-lesson]').first.click()
+        self.save_payment(p,'2026-12-01')
+        self.assertEqual(self.money(p,'english-paid'),'700₽')
+        p.get_by_text('История операций',exact=True).click()
+        p.locator('[data-english-group="history"] > summary').click()
+        p.locator('[data-pay-rest]').click()
+        self.save_payment(p,'2026-12-10')
+        self.assertEqual(self.money(p,'english-paid'),'5600₽')
+        self.assertEqual([l['paidOn'] for l in self.stored(p)['english']['subscriptions'][0]['lessons']],
+                         ['2026-12-01']+['2026-12-10']*7)
         self.assertFalse(self.errors,self.errors)

@@ -76,10 +76,11 @@ function choosePaymentDate(title, apply, hint = 'Укажите день, ког
   dialog.showModal();
 }
 
-function setEnglishPackageDate(id) {
+function setEnglishPackageDate(id, missingOnly = false) {
   const sub = enrichEnglishSubscriptions().find(s => s.id === id);
-  if (!sub || !sub.isFullyPaid) return;
-  const rows = englishPaymentRows(sub);
+  if (!sub || (!missingOnly && !sub.isFullyPaid)) return;
+  const rows = englishPaymentRows(sub).filter(r=>!missingOnly || !r.date);
+  if (!rows.length) return;
   const dates = new Set(rows.map(r => r.date));
   const title = 'Английский · абонемент №' + sub.index;
   choosePaymentDate(title, date => {
@@ -92,7 +93,8 @@ function setEnglishPackageDate(id) {
       lesson.paymentAmount = row.amount;
     }
     saveState(next);
-  }, 'Одна дата для всех оплаченных уроков этого абонемента, включая оплаты за другие месяцы. Общая сумма останется прежней.',
+  }, missingOnly ? 'Дата будет указана для записей без даты. Ранее указанные даты сохранятся.' :
+    'Одна дата для всех оплаченных уроков этого абонемента, включая оплаты за другие месяцы. Общая сумма останется прежней.',
   dates.size === 1 ? rows[0].date : '');
 }
 
@@ -1308,8 +1310,8 @@ function renderAnalytics(subStats, engStats, dayMap) {
   const recordIndices = new Map(allRows.map((r,i)=>[r,i]));
   function entry(r) {
     const i = recordIndices.get(r);
-    return `<details class="border-t border-slate-400/40 py-2 text-sm"><summary class="cursor-pointer" style="overflow-wrap:anywhere">${r.date?formatHumanDate(r.date)+' · ':''}${esc(r.title)} · <b>${money(r.amount)}</b></summary>
-      ${r.detail?esc(r.detail):''}
+    return `<details class="border-t border-slate-400/40 py-2 text-sm"><summary class="cursor-pointer" style="overflow-wrap:anywhere">${r.kind==='english'?esc(r.detail):(r.date?formatHumanDate(r.date)+' · ':'')+esc(r.title)} · <b>${money(r.amount)}</b></summary>
+      ${r.kind==='english' && r.date?'Оплата '+formatHumanDate(r.date):''}
       ${['extra','hourly'].includes(r.kind)?`<button class="${button}" data-edit="${i}">Изменить расход</button>`:
       `<form data-payment="${i}" class="mt-2 flex flex-wrap gap-2"><input class="${button} min-w-0" aria-label="Дата оплаты" type="date" required max="${toISODate(new Date())}" value="${r.date}"><button class="${button}">Сохранить дату</button></form>`}</details>`;
   }
@@ -1324,24 +1326,77 @@ function renderAnalytics(subStats, engStats, dayMap) {
     ${plan.some(r=>!r.date) ? fold('Без даты начала',listing(plan.filter(r=>!r.date))) : ''}
     <p class="${muted}">На ${formatHumanDate(today)}. Продления оценены по текущим тарифам на первый день нового пакета, с учётом отмеченных исключений. Английский по вторникам и четвергам. Фактическая дата оплаты может отличаться.</p>
     ${plan.some(r=>r.date>=monthStart(today,2)) ? fold('Позднее',listing(plan.filter(r=>r.date>=monthStart(today,2)))) : ''}</section>`;
-  const paidPackages = m.english ? engStats.filter(s=>s.isFullyPaid) : [];
-  const packageEditor = paidPackages.length ? fold('Дата оплаты абонемента английского',
-    paidPackages.map(s=>{
-      const dates = new Set(englishPaymentRows(s).map(r=>r.date));
-      const date = dates.size===1 ? formatHumanDate([...dates][0]) : 'Разные даты';
-      return `<button class="${button} block w-full text-left text-sm mb-2" data-package-date="${s.index-1}">
-        <b>Абонемент №${s.index} · ${money(s.paidAmount)}</b><br>
-        ${formatHumanDate(s.startDate)} – ${formatHumanDate(s.endDate)}<br>
-        <span class="text-indigo-700 dark:text-indigo-300">${date} · Изменить дату</span></button>`;
-    }).join('')) : '';
+  // Group only the visible payments. A package can span several months.
+  const packagesById = new Map(engStats.map(s=>[s.id,s]));
+  function packageActions(s, rows, scope) {
+    const all = englishPaymentRows(s);
+    const missing = all.filter(r=>!r.date);
+    const partial = s.paidLessonsCount < s.activeTotal;
+    const actions = [];
+    const primary = 'w-full rounded-xl bg-indigo-600 px-3 py-2.5 text-sm font-semibold text-white';
+    if (partial) {
+      actions.push(`<button class="${primary}" data-pay-rest="${s.index-1}">${s.paidLessonsCount?'Доплатить':'Оплатить период'} · ${money(s.remainingToPay)}</button>`);
+    }
+    if (partial) {
+      const unpaid = s.enrichedLessons.filter(l=>!l.isPaid && l.status!=='canceled');
+      actions.push(`<details><summary class="cursor-pointer py-1 text-sm font-semibold">Оплатить отдельный урок</summary>
+        ${unpaid.map(l=>`<button data-pay-lesson="${s.index-1}" data-lesson-index="${s.enrichedLessons.indexOf(l)}" class="block w-full border-t border-slate-400/40 py-2 text-sm">Урок ${formatHumanDate(l.date)} · Оплатить</button>`).join('')}</details>`);
+    }
+    if (missing.length && scope==='legacy') {
+      const label = missing.length===all.length && !partial ? 'Указать дату за весь период' : 'Указать дату для записей без даты';
+      actions.push(`<button class="${partial?button+' w-full':primary}" data-package-date="${s.index-1}" data-missing="true">${label}</button>`);
+    }
+    if (s.isFullyPaid && (scope!=='legacy' || missing.length<all.length)) {
+      actions.push(`<button class="${actions.length?button+' w-full':primary}" data-package-date="${s.index-1}">Изменить дату за весь период</button>`);
+    }
+    return `<div class="my-2 space-y-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-800">
+      <div class="${muted}">${formatHumanDate(s.startDate)} – ${formatHumanDate(s.endDate)} · оплачено ${s.paidLessonsCount} из ${s.activeTotal}</div>
+      ${rows.length!==all.length?row('Всего оплачено',money(s.paidAmount)):''}
+      ${actions.join('')}
+    </div>`;
+  }
+  function groupedEntries(rows, scope) {
+    const groups = new Map();
+    for (const r of rows) {
+      const key = r.kind==='english' ? r.id : r;
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(r);
+    }
+    return [...groups.values()].map(items=>{
+      const first = items[0];
+      if (first.kind!=='english') return entry(first);
+      const s = packagesById.get(first.id);
+      const dates = new Set(items.map(r=>r.date));
+      const date = first.date ? (dates.size===1 ? formatHumanDate(first.date) : 'Разные даты') : '';
+      return `<details data-english-group="${scope}" class="border-t border-slate-400/40 text-sm">
+        <summary class="cursor-pointer py-3"><span class="inline-flex w-[91%] flex-wrap justify-between gap-1">
+          <span>${first.title}</span><b>${money(sum(items))}</b></span>
+          <span class="ml-4 block ${muted}">${date?date+' · ':''}Занятий: ${items.length}</span></summary>
+        ${packageActions(s,items,scope)}
+        <details class="mb-2"><summary class="cursor-pointer py-2 font-semibold text-indigo-700 dark:text-indigo-300">По занятиям</summary>
+          ${items.map(entry).join('')}</details>
+      </details>`;
+    }).join('');
+  }
+  const visiblePackages = new Set(allRows.filter(r=>r.kind==='english').map(r=>r.id));
+  const otherPackages = m.english ? engStats.filter(s=>s.activeTotal && !visiblePackages.has(s.id)) : [];
+  const packageEditor = otherPackages.length ? fold('Другие абонементы английского',
+    otherPackages.map(s=>`<details class="border-t border-slate-400/40 text-sm">
+      <summary class="cursor-pointer py-3">Английский №${s.index} · ${s.isFullyPaid?'Оплачен': 'К оплате '+money(s.remainingToPay)}</summary>
+      ${packageActions(s,[],'other')}</details>`).join('')) : '';
   el.innerHTML = summary+
     `<p class="${muted}">Услуги рассчитаны по цене пакета и посещениям с учётом почасовых суббот. Допрасходы входят только в платежи. Остатки рассчитаны по сохранённым данным.</p>`+
     (m.garden?direction('garden','Сад'):'')+(m.english?direction('english','Английский'):'')+
-    packageEditor+fold('История операций · '+history.length,history.map(entry).join('') || 'Нет платежей за период')+
+    fold('История операций',groupedEntries(history,'history') || 'Нет платежей за период')+
     fold('Без даты · <span data-metric="undated">'+money(sum(undated))+'</span>',
-      `<p class="${muted}">Оценка по старым отметкам. Укажите дату, чтобы включить платёж в месяц.</p>`+undated.map(entry).join(''))+
+      `<p class="${muted}">Оценка по старым отметкам. Укажите дату, чтобы включить платёж в месяц.</p>`+groupedEntries(undated,'legacy'))+packageEditor+
     (analPeriodType==='all'?row('Всего с оплатами без даты',money(paid+sum(undated)),'all-paid'):'')+chart+budget;
-  el.querySelectorAll('[data-package-date]').forEach(b=>b.onclick=()=>setEnglishPackageDate(engStats[b.dataset.packageDate].id));
+  el.querySelectorAll('[data-package-date]').forEach(b=>b.onclick=()=>setEnglishPackageDate(engStats[b.dataset.packageDate].id,b.dataset.missing==='true'));
+  el.querySelectorAll('[data-pay-lesson]').forEach(b=>b.onclick=()=>{
+    const s = engStats[b.dataset.payLesson];
+    toggleEngLessonPaid(s.id,s.enrichedLessons[b.dataset.lessonIndex].id);
+  });
+  el.querySelectorAll('[data-pay-rest]').forEach(b=>b.onclick=()=>quickPayEnglish(String(engStats[b.dataset.payRest].id)));
   el.querySelectorAll('[data-payment]').forEach(form=>form.onsubmit=e=>{
     e.preventDefault();
     changePaymentDate(allRows[form.dataset.payment],form.querySelector('input').value);

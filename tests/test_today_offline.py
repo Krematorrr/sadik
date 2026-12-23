@@ -145,7 +145,7 @@ class ColdOffline(unittest.TestCase):
             first = ctx.new_page()
             first.goto(url)
             first.wait_for_function('navigator.serviceWorker.controller !== null', timeout=15000)
-            self.assertTrue(first.evaluate("async () => Boolean(await caches.match('./app.js?v=16'))"))
+            self.assertTrue(first.evaluate("async () => Boolean(await caches.match('./app.js?v=17'))"))
             self.assertTrue(first.evaluate("async () => Boolean(await caches.match('./tailwind.js'))"))
             first.close()
             ctx.set_offline(True)
