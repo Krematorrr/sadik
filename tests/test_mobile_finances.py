@@ -109,3 +109,108 @@ class MobileFinances(unittest.TestCase):
         self.import_file(p, self.stored(p))
         self.assertEqual(self.stored(p)['english']['subscriptions'][0]['lessons'][0]['paidOn'], '2026-12-28')
         self.assertFalse(self.errors, self.errors)
+
+    def finance_data(self):
+        data = copy.deepcopy(sync.STUB)
+        data.update(startDate='2026-12-01', exceptions={'2026-12-07':'missed'})
+        data['subscriptions'][0].update(paidOn='2026-11-30',paymentAmount=28800)
+        data['extraExpenses'] = [dict(id=11,date='2026-12-26',amount=900,saturday=True,note='Суббота')]
+        data['english']['subscriptions'] = [dict(id=9,price=5600,lessons=[
+            dict(id=i,date=f'2026-12-{i:02}',status='planned',isPaid=True,paidOn='2026-12-01',paymentAmount=700)
+            for i in [1,3,8,10,15,17,22,24]])]
+        return data
+
+    def test_summary_history_and_forecast(self):
+        p = self.open(self.finance_data(),cloud=False,clock_time='2026-12-23T15:00:00+03:00')
+        p.evaluate('toggleEngLessonCancel(9,8)')
+        p.locator('#deskNav-analytics').click()
+        for key,value in dict(known='5600₽',services='27240₽',credit='7160₽',planned='900₽',
+                              outstanding='0₽',upcoming='35300₽').items():
+            self.assertEqual(self.money(p,key),value,key)
+        p.get_by_role('button',name='Предыдущий период').click()
+        self.assertEqual(self.money(p,'known'),'28800₽')
+        self.assertEqual(self.money(p,'credit'),'28800₽')
+        self.assertEqual(self.money(p,'services'),'0₽')
+        p.get_by_text('История операций',exact=False).first.click()
+        p.locator('summary').filter(has_text='30.11.2026 · Сад').first.click()
+        p.locator('input[aria-label="Дата оплаты"]:visible').fill('2026-12-02')
+        p.get_by_role('button',name='Сохранить дату').click()
+        self.assertEqual(self.money(p,'known'),'0₽')
+        self.assertEqual(self.stored(p)['subscriptions'][0]['paidOn'],'2026-12-02')
+        p.reload()
+        p.locator('#deskNav-analytics').click()
+        self.assertEqual(self.money(p,'known'),'34400₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_month_end_partial_english(self):
+        data = self.finance_data()
+        for l in data['english']['subscriptions'][0]['lessons'][3:]:
+            l.update(isPaid=False)
+            del l['paidOn'], l['paymentAmount']
+        p=self.open(data,cloud=False,clock_time='2027-01-03T10:00:00+03:00')
+        p.locator('#deskNav-analytics').click()
+        p.get_by_role('button',name='Предыдущий период').click()
+        p.get_by_label('Направление',exact=True).select_option('english')
+        self.assertEqual(self.money(p,'known'),'2100₽')
+        self.assertEqual(self.money(p,'services'),'5600₽')
+        self.assertEqual(self.money(p,'credit'),'0₽')
+        self.assertEqual(self.money(p,'outstanding'),'3500₽')
+        p.get_by_label('Направление',exact=True).select_option('garden')
+        self.assertEqual(self.money(p,'services'),'29700₽')
+        self.assertEqual(self.money(p,'known'),'900₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_legacy_payment_and_mobile_trends(self):
+        p=self.open(sync.STUB,cloud=False,mobile=True,clock_time='2026-12-23T13:00:00+03:00')
+        p.evaluate('updateSubPrice(1,31000)')
+        self.assertEqual(self.stored(p)['subscriptions'][0]['price'],28800)
+        p.locator('#mobNav-analytics').click()
+        p.get_by_text('Без даты ·',exact=False).first.click()
+        p.locator('summary').filter(has_text='Сад №1').first.click()
+        p.locator('input[aria-label="Дата оплаты"]:visible').fill('2026-12-01')
+        p.get_by_role('button',name='Сохранить дату').click()
+        self.assertEqual(self.money(p,'known'),'28800₽')
+        self.assertEqual(self.money(p,'undated'),'0₽')
+        for n in [3,6,12]:
+            p.get_by_label('Длина графика').select_option(str(n))
+            self.assertEqual(p.locator('#analyticsContainer section:has(select) details').count(),n)
+            self.assertEqual(self.money(p,'average'),f'{28800//n}₽')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_prepaid_renewal_and_holidays(self):
+        data=self.finance_data()
+        data['subscriptions'].append(dict(id=2,price=28800,isPaid=True,paidOn='2026-12-20',paymentAmount=28800))
+        data['exceptions'].update({f'2027-01-{i:02}':'holiday' for i in range(1,11)})
+        data['extraExpenses'].append(dict(id=12,date='2027-01-11',note='Театр',amount=450))
+        p=self.open(data,cloud=False,clock_time='2026-12-23T15:00:00+03:00')
+        p.locator('#deskNav-analytics').click()
+        p.get_by_label('Направление',exact=True).select_option('garden')
+        self.assertEqual(self.money(p,'forecast'),'450₽')
+        self.assertEqual(self.money(p,'upcoming'),'900₽')
+        self.assertEqual(self.money(p,'credit'),'34560₽')
+        self.assertEqual(self.money(p,'outstanding'),'0₽')
+        self.assertEqual(self.money(p,'known'),'28800₽')
+        p.get_by_role('button',name='Следующий период').click()
+        self.assertEqual(self.money(p,'planned'),'450₽')
+        self.assertEqual(self.money(p,'known'),'0₽')
+        self.assertEqual(self.money(p,'credit'),'—')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_year_end_balance_and_payment_cancel(self):
+        data=self.finance_data()
+        data['startDate']='2026-12-28'
+        p=self.open(data,cloud=False,clock_time='2027-01-08T15:00:00+03:00')
+        p.locator('#deskNav-analytics').click()
+        p.get_by_label('Направление',exact=True).select_option('garden')
+        p.get_by_label('Период',exact=True).select_option('year')
+        p.get_by_role('button',name='Предыдущий период').click()
+        self.assertEqual(self.money(p,'garden-balance'),'16дн.')
+        self.assertEqual(self.money(p,'credit'),'23040₽')
+        self.assertEqual(self.money(p,'known'),'29700₽')
+        p.get_by_text('История операций',exact=False).first.click()
+        p.locator('summary').filter(has_text='30.11.2026 · Сад').first.click()
+        p.locator('input[aria-label="Дата оплаты"]:visible').fill('2026-12-28')
+        self.confirm=False
+        p.get_by_role('button',name='Сохранить дату').click()
+        self.assertEqual(self.stored(p)['subscriptions'][0]['paidOn'],'2026-11-30')
+        self.assertFalse(self.errors,self.errors)

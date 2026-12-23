@@ -525,6 +525,10 @@ if (!document.getElementById('swipeAnimationStyles')) {
 
 function switchMainTab(tab) {
   activeMainTab = tab;
+  if (tab === 'analytics') {
+    const {subStats, dayMap} = calculateSchedule();
+    renderAnalytics(subStats, enrichEnglishSubscriptions(), dayMap);
+  }
   const sections = ['garden', 'english', 'analytics', 'settings'];
 
   sections.forEach(s => {
@@ -544,7 +548,7 @@ function switchMainTab(tab) {
   const titles = { 
     garden: '🐝 Детский сад', 
     english: '🎓 Английский язык', 
-    analytics: '📊 Аналитика и Финансы', 
+    analytics: 'Аналитика',
     settings: '⚙️ Настройки' 
   };
   const headerTitle = document.getElementById('headerTitle');
@@ -956,9 +960,20 @@ function appendEnglishSubscription(isPaid) {
   });
 }
 
+function missingPaymentDate(sub) {
+  return (sub.lessons || [sub]).some(r => r.isPaid && !hasDatedPayment(r));
+}
+
+function requirePaymentDates(sub) {
+  if (!missingPaymentDate(sub)) return true;
+  alert('Сначала укажите дату старой оплаты в разделе «Аналитика» → «Без даты». Так сохранится исходная сумма.');
+  render();
+  return false;
+}
+
 function updateEngSubPrice(subId, val) {
   const sub = state.english.subscriptions.find(s => s.id === subId);
-  if (sub) {
+  if (sub && requirePaymentDates(sub)) {
     sub.price = Number(val) || 0;
     saveState();
   }
@@ -979,7 +994,7 @@ function deleteEngSubscription(subId, idx) {
 function updateEngBasePrice(val) {
   const price = Number(val) || 5600;
   state.english.defaultPrice = price;
-  state.english.subscriptions.forEach(s => { if (!s.isPaid) s.price = price; });
+  state.english.subscriptions.forEach(s => { if (!s.isPaid && !missingPaymentDate(s)) s.price = price; });
   saveState();
 }
 
@@ -1075,71 +1090,196 @@ function deleteExpenseFromEdit() {
 // =========================================================================
 // 6. АНАЛИТИКА И ФИНАНСЫ (КОНТЕКСТНЫЙ УЧЕТ + DUAL PROGRESS)
 // =========================================================================
+let trendMonths = 6;
+function financeModel(subStats, engStats, dayMap) {
+  const today = state.simulatedToday;
+  const garden = analFilter !== 'english', english = analFilter !== 'garden';
+  const payments = [], services = [], packages = [], plan = [];
+  const sum = rows => roundMoney(rows.reduce((a,r) => a + r.amount, 0));
+  const split = (price, n, i) => roundMoney(roundMoney(price*(i+1)/n) - roundMoney(price*i/n));
+  const monthStart = (iso, offset) => toISODate(new Date(+iso.slice(0,4), +iso.slice(5,7)-1+offset, 1));
+  const horizon = monthStart(today, 2);
+  function addPackage(sub, kind, count, dates, records) {
+    const title = (kind === 'garden' ? 'Сад' : 'Английский') + ' №' + sub.index;
+    const price = kind === 'garden' ? sub.price : sub.price || 5600;
+    const paid = records.map(r => ({...r, title, kind}));
+    payments.push(...paid);
+    const visits = dates.map((date,i) => ({date, amount:split(price,count,i), kind}));
+    services.push(...visits);
+    packages.push({title,kind,price,count,paid,visits,start:sub.startDate,end:sub.endDate});
+    const due = kind === 'garden' ? (sub.isPaid ? 0 : price) : sub.remainingToPay;
+    if (due > 0) plan.push({title,date:sub.startDate || '',amount:due});
+  }
+  if (garden) for (const s of subStats) {
+    addPackage(s,'garden',state.daysPerSub,s.attendedDates.filter(d=>dayMap[d].isCompletedVisit),
+      s.isPaid ? [{date:s.paidOn || '',amount:s.paymentAmount ?? s.price,id:s.id}] : []);
+  }
+  if (english) for (const s of engStats) {
+    const rows = s.enrichedLessons.filter(l=>l.isPaid && (l.paidOn || l.status !== 'canceled'));
+    const dated = rows.filter(l=>l.paidOn);
+    const legacy = rows.filter(l=>!l.paidOn);
+    const rest = roundMoney(s.paidAmount - dated.reduce((n,l)=>n+l.paymentAmount,0));
+    addPackage(s,'english',state.english.lessonsPerSub || 8,
+      s.enrichedLessons.filter(l=>l.effectiveCompleted && l.date<=today).map(l=>l.date),
+      rows.map(l=>({date:l.paidOn || '',amount:l.paymentAmount ?? split(rest,legacy.length,legacy.indexOf(l)),
+        id:s.id,lesson:l.id,detail:'Урок ' + formatHumanDate(l.date)})));
+  }
+  if (garden) for (const e of state.extraExpenses) {
+    const row = {date:e.date,amount:e.amount,id:e.id,kind:e.saturday?'hourly':'extra',
+      title:e.saturday?'Почасовая суббота':e.note || 'Дополнительный расход'};
+    if (e.date > today) plan.push({...row,planned:true});
+    else {
+      payments.push(row);
+      if (e.saturday) services.push(row);
+    }
+  }
+  // Estimate only renewals beyond existing packages. Never append to application state.
+  function project(last, count, price, isGarden) {
+    if (!last || !count || !price) return;
+    let date = last < today ? scheduleShift(today,-1) : last;
+    let used = 0;
+    while ((date = scheduleShift(date,1)) < horizon) {
+      const day = new Date(date).getUTCDay(), ex = state.exceptions[date];
+      if (ex === 'holiday') continue;
+      if (isGarden ? (!day || (day===6 && ex!=='saturday') || ex==='missed') : (day!==2 && day!==4)) continue;
+      if (used++ % count === 0) plan.push({date, amount:price, estimate:true,
+        title:isGarden?'Продление сада':'Продление английского'});
+    }
+  }
+  if (garden) project(subStats.at(-1)?.endDate,state.daysPerSub,state.defaultPrice,true);
+  if (english) project(engStats.at(-1)?.endDate,state.english.lessonsPerSub || 8,state.english.defaultPrice || 5600,false);
+  const dated = payments.filter(r=>r.date && r.date<=today);
+  const undated = payments.filter(r=>!r.date);
+  const period = analPeriodType==='all' ? '' : String(analYear) +
+    (analPeriodType==='month' ? '-'+String(analMonth+1).padStart(2,'0') : '');
+  const start = period ? period+(period.length===4?'-01-01':'-01') : '0001-01-01';
+  const end = period ? scheduleShift(monthStart(start,period.length===4?12:1),-1) : today;
+  const cutoff = end < today ? end : today;
+  const within = r => r.date.startsWith(period) && r.date<=today;
+  const balances = packages.map(p=>{
+    const used = p.visits.filter(r=>r.date<=cutoff);
+    const paid = p.paid.filter(r=>r.date ? r.date<=cutoff : cutoff===today);
+    return {...p, left:Math.max(0,p.count-used.length), credit:Math.max(0,roundMoney(sum(paid)-sum(used)))};
+  });
+  return {today, garden,english, sum,monthStart, dated,undated,within,services,balances,cutoff,start,end,
+    plan:plan.sort((a,b)=>a.date.localeCompare(b.date)), history:dated.filter(within).sort((a,b)=>b.date.localeCompare(a.date))};
+}
+
+function changePaymentDate(row, date) {
+  if (!scheduleISO(date) || date > toISODate(new Date())) return alert('Выберите дату не позднее сегодняшней.');
+  const next = structuredClone(state);
+  const record = row.kind==='garden' ? next.subscriptions.find(s=>s.id===row.id)
+    : next.english.subscriptions.find(s=>s.id===row.id)?.lessons.find(l=>l.id===row.lesson);
+  if (!record?.isPaid || (record.paidOn || '')!==row.date) return alert('Запись изменилась. Откройте её заново.');
+  if (date===row.date || !confirm('Записать оплату «'+row.title+'» за '+formatHumanDate(date)+'?')) return;
+  record.paidOn = date;
+  record.paymentAmount = row.amount;
+  saveState(next);
+}
+
 function renderAnalytics(subStats, engStats, dayMap) {
   const el = document.getElementById('analyticsContainer');
   if (!el) return;
-  const today = state.simulatedToday;
-  const anchor = new Date(analYear, analMonth, 1);
-  const year = String(analYear);
-  const month = `${year}-${String(analMonth + 1).padStart(2, '0')}`;
-  const inPeriod = date => !!date && (analPeriodType === 'all' ||
-    date.startsWith(analPeriodType === 'year' ? year + '-' : month + '-'));
-  const showGarden = analFilter !== 'english', showEnglish = analFilter !== 'garden';
-  const money = n => `${n.toLocaleString('ru-RU', {maximumFractionDigits: 2})} ₽`;
-  const sum = (items, prop) => items.reduce((total, x) => total + x[prop], 0);
-  const transactions = [];
-  let oldGarden = 0, oldEnglish = 0;
-  if (showGarden) for (const sub of subStats.filter(s => s.isPaid)) {
-    if (sub.paidOn) transactions.push({date: sub.paidOn, amount: sub.paymentAmount, kind: 'Сад'});
-    else oldGarden += sub.price;
+  const m = financeModel(subStats,engStats,dayMap);
+  const {sum,monthStart,history,undated,within,services,balances,cutoff,today,plan} = m;
+  const money = n=>roundMoney(n).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+  const label = iso=>new Date(iso+'T12:00:00').toLocaleDateString('ru-RU',{month:'long',year:'numeric'});
+  const esc = escapeHtml;
+  const panel = 'rounded-2xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900';
+  const muted = 'text-xs text-slate-600 dark:text-slate-300';
+  const button = 'rounded-lg border border-slate-300 px-2 py-2 dark:border-slate-600 dark:bg-slate-900';
+  const row = (title,value,key='')=>`<div class="flex justify-between gap-2 py-1 text-sm"><span>${title}</span><b class="text-right shrink-0" data-metric="${key}">${value}</b></div>`;
+  const card = (key,title,value,hint,color)=>`<div class="min-w-0 rounded-2xl p-3 ${color}"><div class="text-xs font-semibold">${title}</div><div class="my-1 text-lg font-bold tabular-nums" style="overflow-wrap:anywhere" data-metric="${key}">${value}</div><div class="text-xs">${hint}</div></div>`;
+  const fold = (title,body,open=false)=>`<details class="${panel}" ${open?'open':''}><summary class="cursor-pointer font-semibold">${title}</summary><div class="mt-2">${body}</div></details>`;
+  const by = (rows,kind)=>rows.filter(r=>r.kind===kind);
+  const paid = sum(history), consumed = services.filter(within);
+  const days = Object.values(dayMap).filter(within);
+  const lessons = engStats.flatMap(s=>s.enrichedLessons).filter(within);
+  const future = m.start>today;
+  const credit = balances.reduce((n,p)=>n+p.credit,0);
+  const next = monthStart(today,1);
+  const upcoming = plan.filter(r=>(r.date>today || (r.estimate && r.date===today)) && r.date<monthStart(today,2));
+  const pending = plan.filter(r=>r.date && r.date<=today && !r.estimate);
+  const step = analPeriodType==='year'?'changeAnalyticYear':'changeAnalyticMonth';
+  const options = (values,selected)=>values.map(([k,v])=>`<option value="${k}" ${selected===k?'selected':''}>${v}</option>`).join('');
+  const summary = `<div class="flex flex-wrap gap-2 text-sm">
+    <select aria-label="Направление" onchange="changeAnalyticFilter(this.value)" class="${button}">${options([['all','Всё'],['garden','Сад'],['english','Английский']],analFilter)}</select>
+    <select aria-label="Период" onchange="changeAnalyticPeriodType(this.value)" class="${button}">${options([['month','Месяц'],['year','Год'],['all','Всё время']],analPeriodType)}</select></div>
+    ${analPeriodType==='all'?'':`<div class="flex items-center justify-between font-semibold"><button class="${button}" aria-label="Предыдущий период" onclick="${step}(-1)">‹</button>${analPeriodType==='year'?analYear:label(m.start)}<button class="${button}" aria-label="Следующий период" onclick="${step}(1)">›</button></div>`}
+    <div class="grid grid-cols-2 gap-2 lg:grid-cols-4">
+    ${card('known','Оплачено',money(paid),'По известным датам','bg-indigo-100 text-indigo-950 dark:bg-indigo-950 dark:text-indigo-100')}
+    ${card('services','Получено услуг',money(sum(consumed)),'По посещениям','bg-teal-100 text-teal-950 dark:bg-teal-950 dark:text-teal-100')}
+    ${card('credit','Предоплата',future?'—':money(credit),future?'Период впереди':'На '+formatHumanDate(cutoff)+(undated.length && cutoff<today?' · без старых оплат':''),'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-slate-100')}
+    ${card('planned','Предстоит',money(sum(plan.filter(r=>r.date>today && (analPeriodType==='all' || (r.date<=m.end && r.date>=m.start)) && !r.estimate))),'Без прогноза продлений','bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100')}
+    </div>`;
+
+  function direction(kind,title) {
+    const isGarden = kind==='garden';
+    const visits = by(consumed,kind);
+    const packs = by(balances,kind);
+    const active = packs.find(p=>p.start<=cutoff && cutoff<=p.end);
+    const applicable = packs.filter(p=>p===active || p.credit>0 || p.visits.some(within));
+    return fold(title+' · '+money(sum(visits)+(isGarden?sum(by(consumed,'hourly')):0)),row(isGarden?'Оплата абонементов':'Оплачено',money(sum(by(history,kind))),kind+'-paid')+
+      row(isGarden?'Дни сада':'Проведено уроков',visits.length,kind+'-visits')+
+      (isGarden ? row('Пропуски',days.filter(d=>d.status==='missed').length,'missed')+
+      row('Почасовые субботы',by(consumed,'hourly').length,'hourly-visits')+
+      row('За субботы',money(sum(by(history,'hourly'))),'saturday-paid')+
+      row('Допрасходы',money(sum(by(history,'extra'))),'extra-paid')
+      : row('Переносы и отмены',lessons.filter(l=>l.status==='canceled').length,'english-canceled')+
+        row('Проведено без отметки оплаты',lessons.filter(l=>l.effectiveCompleted && !l.isPaid).length))+
+      (future?'':row('Остаток на '+formatHumanDate(cutoff),active?active.left+(isGarden?' дн.':' зан.'):'Нет активного',kind+'-balance')+
+        applicable.map(p=>`<div class="mt-2 border-t border-slate-400/40 pt-1 ${muted}">${p.title} · ${money(p.price/p.count)} за ${isGarden?'день':'урок'}<br>Окончание по плану ${formatHumanDate(p.end)} · осталось ${p.left} из ${p.count}${row('Предоплата',money(p.credit))}</div>`).join('')),true);
   }
-  if (showEnglish) for (const sub of engStats) {
-    const datedLessons = sub.enrichedLessons.filter(l => l.isPaid && l.paidOn);
-    for (const lesson of datedLessons) transactions.push({date: lesson.paidOn, amount: lesson.paymentAmount, kind: 'Английский'});
-    oldEnglish += Math.max(0, sub.paidAmount - sum(datedLessons, 'paymentAmount'));
+  const trendEnd = monthStart(future?today:cutoff,0);
+  const trend = Array.from({length:trendMonths},(_,i)=>{
+    const date = monthStart(trendEnd,i-trendMonths+1);
+    const match = r=>r.date.startsWith(date.slice(0,7));
+    return {date,values:[sum(m.dated.filter(match)),sum(services.filter(match)),sum(by(m.dated,'extra').filter(match))]};
+  });
+  const peak = Math.max(1,...trend.flatMap(r=>r.values));
+  const names = ['Платежи','Услуги','Из платежей · допрасходы'];
+  const colors = ['#818cf8','#14b8a6','#f59e0b'];
+  const diff = roundMoney(trend.at(-1).values[0]-trend.at(-2).values[0]);
+  const chart = `<section class="${panel}"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-bold">Динамика</h2><select aria-label="Длина графика" class="${button} text-sm" onchange="trendMonths=Number(this.value);render()">${options([3,6,12].map(i=>[i,i+' мес.']),trendMonths)}</select></div>
+    ${row('В среднем за месяц',money(trend.reduce((n,r)=>n+r.values[0],0)/trendMonths),'average')}
+    ${row('К предыдущему месяцу',(diff>0?'+':'')+money(diff),'difference')}
+    <p class="${muted}">Платежи за календарные месяцы до ${formatHumanDate(future?today:cutoff)}. Включены месяцы без записей. Нажмите на месяц для детализации.</p>
+    <div class="my-3 flex flex-wrap gap-2 ${muted}">${names.map((n,i)=>`<span><b style="color:${colors[i]}">●</b> ${n}</span>`).join('')}</div>
+    ${trend.map(t=>`<details class="py-1"><summary class="cursor-pointer text-xs"><span class="inline-flex w-[90%] items-center gap-2"><span>${t.date.slice(5,7)}.${t.date.slice(2,4)}</span><span class="flex-1">${t.values.map((n,i)=>`<span style="display:block;height:5px;border-radius:4px;margin:2px 0;background:${colors[i]};width:${Math.max(0,n)*100/peak}%"></span>`).join('')}</span><b>${money(t.values[0])}</b></span></summary>${names.map((n,i)=>row(n,money(t.values[i]))).join('')}</details>`).join('')}</section>`;
+  const allRows = [...history,...undated,...plan.filter(r=>r.planned)];
+  const recordIndices = new Map(allRows.map((r,i)=>[r,i]));
+  function entry(r) {
+    const i = recordIndices.get(r);
+    return `<details class="border-t border-slate-400/40 py-2 text-sm"><summary class="cursor-pointer" style="overflow-wrap:anywhere">${r.date?formatHumanDate(r.date)+' · ':''}${esc(r.title)} · <b>${money(r.amount)}</b></summary>
+      ${r.detail?esc(r.detail):''}
+      ${['extra','hourly'].includes(r.kind)?`<button class="${button}" data-edit="${i}">Изменить расход</button>`:
+      `<form data-payment="${i}" class="mt-2 flex flex-wrap gap-2"><input class="${button} min-w-0" aria-label="Дата оплаты" type="date" required max="${toISODate(new Date())}" value="${r.date}"><button class="${button}">Сохранить дату</button></form>`}</details>`;
   }
-  const dated = transactions.filter(t => inPeriod(t.date));
-  const extras = showGarden ? (state.extraExpenses || []).filter(e => inPeriod(e.date)) : [];
-  const saturday = extras.filter(e => e.saturday), other = extras.filter(e => !e.saturday);
-  const old = oldGarden + oldEnglish;
-  const outstanding = (showGarden ? sum(subStats.filter(s => !s.isPaid), 'price') : 0) +
-    (showEnglish ? sum(engStats, 'remainingToPay') : 0);
-  const days = Object.values(dayMap).filter(d => d.date <= today && inPeriod(d.date));
-  const lessons = engStats.flatMap(s => s.enrichedLessons).filter(l => l.date <= today && inPeriod(l.date));
-  const active = s => s.startDate && s.endDate && s.startDate <= today && today <= s.endDate;
-  const garden = subStats.find(active);
-  const english = engStats.find(active);
-  const period = analPeriodType === 'month' ? anchor.toLocaleDateString('ru-RU', {month:'long',year:'numeric'}) :
-    analPeriodType === 'year' ? year : 'Всё время';
-  const step = analPeriodType === 'year' ? 'changeAnalyticYear' : 'changeAnalyticMonth';
-  const pair = (key, label, value) => `<div class="flex justify-between gap-2"><dt>${label}</dt><dd data-metric="${key}" class="shrink-0 font-semibold text-right">${value}</dd></div>`;
-  const known = sum(dated, 'amount') + sum(extras, 'amount');
-  const dailyPayments = new Map();
-  for (const t of dated) {
-    const key = t.date + ' · ' + t.kind;
-    dailyPayments.set(key, (dailyPayments.get(key) || 0) + t.amount);
-  }
-  const paymentDetails = dailyPayments.size ? `<details class="mt-3 text-sm"><summary class="cursor-pointer">Из чего сложилась оплата абонементов</summary><ul class="mt-2 space-y-1">${[...dailyPayments].sort((a,b) => b[0].localeCompare(a[0])).map(([k,a]) => `<li>${formatHumanDate(k.slice(0,10))}${k.slice(10)} · ${money(a)}</li>`).join('')}</ul></details>` : '';
-  el.innerHTML = `<div class="space-y-3">
-    <div class="flex flex-wrap gap-2 text-sm"><select aria-label="Направление" onchange="changeAnalyticFilter(this.value)" class="rounded-lg border p-2 dark:bg-slate-800">
-      ${[['all','Всё'],['garden','Сад'],['english','Английский']].map(([key,title]) => `<option value="${key}" ${analFilter === key ? 'selected' : ''}>${title}</option>`).join('')}</select>
-      <select aria-label="Период" onchange="changeAnalyticPeriodType(this.value)" class="rounded-lg border p-2 dark:bg-slate-800">${[['month','Месяц'],['year','Год'],['all','Всё время']].map(([key,title]) => `<option value="${key}" ${analPeriodType === key ? 'selected' : ''}>${title}</option>`).join('')}</select></div>
-    <div class="flex items-center justify-between font-semibold">${analPeriodType === 'all' ? '' : `<button aria-label="Предыдущий период" onclick="${step}(-1)" class="p-2">‹</button>`}<span>${period}</span>${analPeriodType === 'all' ? '' : `<button aria-label="Следующий период" onclick="${step}(1)" class="p-2">›</button>`}</div>
-    <section class="rounded-xl bg-white dark:bg-slate-900 p-4"><h2 class="font-bold">Деньги</h2><dl class="mt-2 space-y-2 text-sm" id="analyticsMoney">
-      ${pair('known','Расходы с известной датой',money(known))}
-      ${showGarden ? pair('garden-paid','Оплата сада',money(sum(dated.filter(t => t.kind === 'Сад'),'amount'))) + pair('saturday-paid','Почасовые субботы',money(sum(saturday,'amount'))) + pair('extra-paid','Другие допрасходы',money(sum(other,'amount'))) : ''}
-      ${showEnglish ? pair('english-paid','Оплата английского',money(sum(dated.filter(t => t.kind === 'Английский'),'amount'))) : ''}
-      ${pair('undated','Оплаты без даты (за всё время)',money(old))}
-      ${analPeriodType === 'all' ? pair('all-paid','Всего, включая оплаты без даты',money(known + old)) : ''}
-      ${pair('outstanding','Осталось по заведённым абонементам (все периоды)',money(outstanding))}
-    </dl>${paymentDetails}<p class="mt-2 text-xs text-slate-500">Новые оплаты учитываются по дате отметки. Старые без даты не входят в выбранный месяц или год.</p></section>
-    <section class="rounded-xl bg-white dark:bg-slate-900 p-4"><h2 class="font-bold">Посещения</h2><dl class="mt-2 space-y-2 text-sm" id="analyticsVisits">
-      ${showGarden ? pair('garden-visits','Дни сада по абонементу',days.filter(d=>d.isCompletedVisit).length) + pair('hourly-visits','Почасовые субботы',saturday.filter(e=>e.date<=today).length) + pair('missed','Пропуски сада',days.filter(d=>d.status==='missed').length) + pair('garden-balance','Остаток в текущем абонементе сада',garden ? `${garden.remainingVisits} дн.` : 'Нет активного') : ''}
-      ${showEnglish ? pair('english-visits','Уроки проведены',lessons.filter(l=>l.effectiveCompleted).length) + pair('english-canceled','Уроки перенесены или отменены',lessons.filter(l=>l.status==='canceled').length) + pair('english-balance','Остаток в текущем абонементе английского',english ? `${english.remainingCount} зан.` : 'Нет активного') : ''}
-    </dl></section>
-    ${extras.length ? '<section class="rounded-xl bg-white dark:bg-slate-900 p-4"><h2 class="font-bold">Дополнительные расходы</h2><ul class="mt-2 space-y-1">' + extras.map(e=>`<li><button class="text-left w-full p-2" onclick="openEditExpenseModal(${e.id})">${formatHumanDate(e.date)} · ${escapeHtml(e.note) || 'Доп. расход'} · ${money(e.amount)}</button></li>`).join('') + '</ul></section>' : ''}
-  </div>`;
+  const listing = rows=>rows.map(r=>r.planned?entry(r):row((r.date?formatHumanDate(r.date)+' · ':'')+r.title,money(r.amount))).join('');
+  const forecast = upcoming.filter(r=>r.date>=next);
+  const current = upcoming.filter(r=>r.date<next);
+  const budget = `<section class="${panel}"><h2 class="font-bold">Бюджет на ${label(next)}</h2>
+    ${row('Прогноз',money(sum(forecast)),'forecast')}
+    ${listing(forecast)}
+    ${row('До конца текущего месяца',money(sum(current)),'upcoming')}${listing(current)}
+    ${row('Не оплачено по начатым абонементам',money(sum(pending)),'outstanding')}${listing(pending)}
+    ${plan.some(r=>!r.date) ? fold('Без даты начала',listing(plan.filter(r=>!r.date))) : ''}
+    <p class="${muted}">На ${formatHumanDate(today)}. Продления оценены по текущим тарифам на первый день нового пакета, с учётом отмеченных исключений. Английский по вторникам и четвергам. Фактическая дата оплаты может отличаться.</p>
+    ${plan.some(r=>r.date>=monthStart(today,2)) ? fold('Позднее',listing(plan.filter(r=>r.date>=monthStart(today,2)))) : ''}</section>`;
+  el.innerHTML = summary+
+    `<p class="${muted}">Услуги рассчитаны по цене пакета и посещениям с учётом почасовых суббот. Допрасходы входят только в платежи. Остатки рассчитаны по сохранённым данным.</p>`+
+    (m.garden?direction('garden','Сад'):'')+(m.english?direction('english','Английский'):'')+
+    fold('История операций · '+history.length,history.map(entry).join('') || 'Нет платежей за период')+
+    fold('Без даты · <span data-metric="undated">'+money(sum(undated))+'</span>',
+      `<p class="${muted}">Оценка по старым отметкам. Укажите дату, чтобы включить платёж в месяц.</p>`+undated.map(entry).join(''))+
+    (analPeriodType==='all'?row('Всего с оплатами без даты',money(paid+sum(undated)),'all-paid'):'')+chart+budget;
+  el.querySelectorAll('[data-payment]').forEach(form=>form.onsubmit=e=>{
+    e.preventDefault();
+    changePaymentDate(allRows[form.dataset.payment],form.querySelector('input').value);
+  });
+  el.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>openEditExpenseModal(allRows[b.dataset.edit].id));
 }
+
 
 // =========================================================================
 // 7. ЛОГИКА ДЕТСКОГО САДА И КАЛЕНДАРЯ
@@ -1452,13 +1592,13 @@ function deleteSubscription(subId, subIndex, event) {
 
 function updateSubPrice(subId, newPrice) {
   const sub = state.subscriptions.find(s => s.id === subId);
-  if (sub) { sub.price = Number(newPrice) || 0; saveState(); }
+  if (sub && requirePaymentDates(sub)) { sub.price = Number(newPrice) || 0; saveState(); }
 }
 
 function updateBasePrice(val) {
   const price = Number(val) || 0;
   state.defaultPrice = price;
-  state.subscriptions.forEach(s => { if (!s.isPaid) s.price = price; });
+  state.subscriptions.forEach(s => { if (!s.isPaid && !missingPaymentDate(s)) s.price = price; });
   saveState();
 }
 
@@ -2770,7 +2910,7 @@ function render() {
   }
 
   syncGardenCalendarLayout();
-  renderAnalytics(subStats, engStats, dayMap);
+  if (activeMainTab === 'analytics') renderAnalytics(subStats, engStats, dayMap);
 
   checkPaymentNotifications(subStats, currentGardenSub);
   checkEnglishNotifications(engStats);
