@@ -148,7 +148,7 @@
                 <h2 id="weekScheduleHeading" class="font-bold">Расписание недели</h2>
                 <div class="flex flex-wrap gap-2">
                   <button type="button" id="weekScheduleEdit" class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold dark:border-slate-700" hidden>Изменить</button>
-                  <button type="button" id="weekScheduleImport" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">Добавить фото</button>
+                  <button type="button" id="weekScheduleImport" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white">Фото или файл</button>
                 </div>
               </div>
               <nav class="mt-2 flex items-center gap-2 text-sm" aria-label="Недели расписания">
@@ -187,8 +187,8 @@
                   </label>
                   <button type="button" id="weekScheduleRecognize" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-bold text-white">Распознать фото</button>
                 </div>
-                <label class="block rounded-xl border border-slate-400 p-3 text-sm font-bold">Импорт недели из файла
-                  <input id="weekScheduleImportFile" type="file" accept=".json,application/json" class="block w-full mt-2 text-xs">
+                <label class="block rounded-xl border border-slate-400 p-3 text-sm font-bold">Импорт недели · .uley с фото или .json
+                  <input id="weekScheduleImportFile" type="file" accept=".uley,.json,application/json,application/octet-stream" class="block w-full mt-2 text-xs">
                 </label>
                 <details id="weekScheduleConfig" class="text-sm">
                   <summary class="cursor-pointer font-bold">Подключение распознавания</summary>
@@ -725,7 +725,7 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
-  <script src="./week-schedule.js?v=6" defer></script>
+  <script src="./week-schedule.js?v=7" defer></script>
   <script src="./app.js?v=17" defer></script>
 </body>
 </html>

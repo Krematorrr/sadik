@@ -496,17 +496,44 @@ function receiveScheduleDraft(raw) {
   scheduleStatus('Черновик получен. Проверьте расписание перед сохранением.');
   weekScheduleField('Draft').scrollIntoView({block:'start'});
 }
+async function unpackSchedulePhoto(raw) {
+  if (raw.format !== 'uley-week-v1' || typeof raw.photo !== 'string') throw new Error();
+  const header = /^data:image\/(jpeg|png|webp);base64,/.exec(raw.photo);
+  if (!header) throw new Error();
+  const type = header[1];
+  const binary = atob(raw.photo.slice(header[0].length));
+  const signature = {jpeg:'\xff\xd8\xff', png:'\x89PNG\r\n\x1a\n', webp:'RIFF'};
+  if (!binary.startsWith(signature[type]) || (type === 'webp' && binary.slice(8,12) !== 'WEBP')) throw new Error();
+  const bytes = new Uint8Array(binary.length);
+  for (let i=0; i<binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  const photo = new File([bytes], 'schedule.' + type, {type:'image/' + type});
+  const bitmap = await createImageBitmap(photo);
+  bitmap.close();
+  return photo;
+}
+
 weekScheduleField('ImportFile').onchange = async event => {
   const file = event.target.files[0];
   event.target.value = '';
   if (!file || scheduleBusy) return;
   scheduleSetBusy(true);
   try {
-    if (file.size > 100000) throw new Error();
+    if (file.size > 12 * 1024 * 1024) return scheduleStatus('Файл больше 12 МБ. Уменьшите фото.');
     const raw = JSON.parse(await file.text());
-    if (weekScheduleField('Dialog').open) receiveScheduleDraft(raw);
+    const bundle = /\.uley$/i.test(file.name) || 'photo' in raw || raw.format === 'uley-week-v1';
+    if (!bundle && file.size > 100000) throw new Error();
+    const photo = bundle ? await unpackSchedulePhoto(raw) : null;
+    if (!weekScheduleField('Dialog').open) return;
+    receiveScheduleDraft(raw);
+    if (photo) {
+      weekScheduleField('File').value = '';
+      schedulePhotoFile = photo;
+      setSchedulePreview(photo);
+      scheduleStatus('Фото и расписание загружены. Проверьте неделю перед сохранением.');
+      weekScheduleField('Preview').scrollIntoView({block:'start'});
+    }
   } catch {
-    scheduleStatus('Проверьте файл расписания. Нужен JSON одной недели.');
+    scheduleStatus('Проверьте файл. Нужен .uley с фото или JSON одной недели.');
   } finally { scheduleSetBusy(false); }
 };
 function receiveScheduleLink() {

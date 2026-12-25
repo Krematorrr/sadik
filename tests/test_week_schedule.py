@@ -187,6 +187,37 @@ class WeekSchedule(unittest.TestCase):
         self.assertFalse(self.errors, self.errors)
 
 
+    def test_bundle(self):
+        import base64
+        p = self.open(sync.STUB, cloud=False, clock_time='2026-12-04T10:00:00+03:00')
+        photo = (Path(__file__).resolve().parents[1] / 'icon.jpg').read_bytes()
+        def upload(image):
+            raw = dict(WEEK, format='uley-week-v1', photo=image)
+            p.locator('#weekScheduleImportFile').set_input_files(dict(
+                name='week.uley', mimeType='application/octet-stream',
+                buffer=json.dumps(raw).encode()))
+        p.click('#weekScheduleImport')
+        upload('https://invalid.example/photo.jpg')
+        p.wait_for_function("document.querySelector('#weekScheduleStatus').textContent.includes('Проверьте файл')")
+        self.assertFalse(p.is_visible('#weekScheduleDraft'))
+        data = 'data:image/jpeg;base64,' + base64.b64encode(photo).decode()
+        upload(data)
+        p.wait_for_function("document.querySelector('#weekSchedulePreview').naturalWidth===640", timeout=3500)
+        self.assertFalse(self.stored(p).get('weekSchedules'))
+        p.click('#weekScheduleClose')
+        self.assertFalse(self.stored(p).get('weekSchedules'))
+        p.click('#weekScheduleImport')
+        upload(data)
+        p.locator('#weekScheduleDraft').wait_for(state='visible')
+        p.get_by_role('button', name='Сохранить неделю').click()
+        p.locator('#weekScheduleDialog').wait_for(state='hidden')
+        p.reload()
+        p.click('#weekSchedulePhoto')
+        p.wait_for_function("document.querySelector('#weekSchedulePhotoImage').naturalWidth===640")
+        self.assertEqual(p.evaluate("async () => (await schedulePhoto(state.weekSchedules[0].photoId)).size"),len(photo))
+        self.assertNotIn('base64,',json.dumps(self.stored(p)))
+        self.assertFalse(self.errors,self.errors)
+
     def test_external_draft(self):
         import base64
         p = self.open(sync.STUB,cloud=False,clock_time='2026-12-04T10:00:00+03:00')
