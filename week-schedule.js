@@ -486,3 +486,43 @@ weekScheduleField('ParseJson').onclick = () => {
 weekScheduleField('AddRow').onclick = () => addScheduleRow({ date: weekScheduleField('Start').value });
 weekScheduleField('Draft').addEventListener('change', renderScheduleChanges);
 weekScheduleField('Draft').addEventListener('submit', saveWeekSchedule);
+
+// Links and files contain a draft only. Never accept service settings or photo IDs.
+function receiveScheduleDraft(raw) {
+  const clean = normalizeScheduleWeek({ weekStart:raw.weekStart, theme:raw.theme, events:raw.events }, true);
+  if (!clean.weekStart || !clean.events.length) throw new Error('Empty draft');
+  if (!weekScheduleField('Dialog').open) openScheduleEditor(null);
+  fillScheduleDraft(clean);
+  scheduleStatus('Черновик получен. Проверьте расписание перед сохранением.');
+  weekScheduleField('Draft').scrollIntoView({block:'start'});
+}
+weekScheduleField('ImportFile').onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file || scheduleBusy) return;
+  scheduleSetBusy(true);
+  try {
+    if (file.size > 100000) throw new Error();
+    const raw = JSON.parse(await file.text());
+    if (weekScheduleField('Dialog').open) receiveScheduleDraft(raw);
+  } catch {
+    scheduleStatus('Проверьте файл расписания. Нужен JSON одной недели.');
+  } finally { scheduleSetBusy(false); }
+};
+function receiveScheduleLink() {
+  const prefix = '#uley-week=';
+  if (!location.hash.startsWith(prefix)) return;
+  const encoded = location.hash.slice(prefix.length);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  if (scheduleBusy || document.querySelector('dialog[open]')) {
+    alert('Закройте открытое окно и повторно откройте ссылку.');
+    return;
+  }
+  try {
+    if (encoded.length > 100000) throw new Error();
+    const bytes = Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
+    receiveScheduleDraft(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
+  } catch { alert('Не удалось открыть расписание. Попробуйте импорт файла недели.'); }
+}
+window.addEventListener('load', receiveScheduleLink);
+window.addEventListener('hashchange', receiveScheduleLink);

@@ -187,6 +187,9 @@
                   </label>
                   <button type="button" id="weekScheduleRecognize" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-bold text-white">Распознать фото</button>
                 </div>
+                <label class="block rounded-xl border border-slate-400 p-3 text-sm font-bold">Импорт недели из файла
+                  <input id="weekScheduleImportFile" type="file" accept=".json,application/json" class="block w-full mt-2 text-xs">
+                </label>
                 <details id="weekScheduleConfig" class="text-sm">
                   <summary class="cursor-pointer font-bold">Подключение распознавания</summary>
                   <p class="my-2">Фото отправляется в подключённый сервис распознавания. Настройки хранятся в этом браузере.</p>
@@ -722,7 +725,7 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
-  <script src="./week-schedule.js?v=5" defer></script>
+  <script src="./week-schedule.js?v=6" defer></script>
   <script src="./app.js?v=17" defer></script>
 </body>
 </html>

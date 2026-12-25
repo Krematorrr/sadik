@@ -187,5 +187,26 @@ class WeekSchedule(unittest.TestCase):
         self.assertFalse(self.errors, self.errors)
 
 
+    def test_external_draft(self):
+        import base64
+        p = self.open(sync.STUB,cloud=False,clock_time='2026-12-04T10:00:00+03:00')
+        raw = json.dumps(dict(WEEK,photoId='not-local'),ensure_ascii=False).encode()
+        p.goto(self.url+'#uley-week='+base64.urlsafe_b64encode(raw).decode().rstrip('='))
+        p.locator('#weekScheduleDraft').wait_for(state='visible')
+        self.assertNotIn('#',p.url)
+        self.assertFalse(self.stored(p).get('weekSchedules'))
+        p.get_by_role('button',name='Сохранить неделю').click()
+        week = self.stored(p)['weekSchedules'][0]
+        self.assertFalse(week.get('photoId'))
+        self.assertEqual(len(week['events']),5)
+        self.assertEqual(week['events'][0]['time'],'09:30')
+        p.reload()
+        p.locator('#weekScheduleImport').click()
+        p.locator('#weekScheduleImportFile').set_input_files(dict(name='week.json',mimeType='application/json',buffer=raw))
+        p.locator('#weekScheduleDraft').wait_for(state='visible')
+        p.locator('#weekScheduleClose').click()
+        self.assertEqual(self.stored(p)['weekSchedules'],[week])
+        self.assertFalse(self.errors,self.errors)
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -1,0 +1,155 @@
+<!doctype html><html lang="ru"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Улей · Фото недели</title>
+<style>
+*{box-sizing:border-box}body{background:#080e1d;color:#eef3ff;font:16px/1.5 system-ui;margin:auto;padding:28px 16px;max-width:560px}section{border:1px solid #29334b;padding:18px;border-radius:20px;background:#111b30;margin:16px 0}b{color:#ffda87}h1,h2{line-height:1.15;margin:12px 0}p,small{color:#b6c4df}button,input,select{width:100%;padding:12px;border-radius:12px;background:#202e48;color:white;border:1px solid #394765;font:inherit;margin:6px 0 12px}button{font-weight:600;cursor:pointer}.primary{background:#5847df;border-color:#857bff}article{padding:14px 0;border-top:1px solid #33405a;white-space:pre-line;overflow-wrap:anywhere}img{width:100%;border-radius:12px}#msg{color:#ffda87}
+</style>
+<body><b>🐝　УЛЕЙ　 /　 ЛОКАЛЬНАЯ ПРОБА</b><h1>Расписание по фото</h1>
+<section><p id=info>Для распознавания запусти uley.py. Здесь можно проверить пример без отправки фото.</p>
+<button hidden id=login>Continue with ChatGPT</button>
+<div hidden id=tools>Модель<select id=model></select>Понедельник недели<input type=date id=week>Фото расписания<input type=file accept="image/*" id=photo><img id=preview alt="" hidden>
+<small>По кнопке ниже фото уйдёт в OpenAI с использованием лимитов ChatGPT. Обрежь имена и лица детей.</small>
+<button class=primary id=scan>Распознать фото</button><button id=logout>Выйти на устройстве</button></div>
+<button id=demo>Проверить на примере</button><div role=status id=msg></div></section>
+<section hidden id=result><b id=badge></b><h2 id=theme></h2><div id=days></div><p>Сверь даты и время. В «Улье» сохрани черновик после проверки.</p>
+<button id=copy class=primary>Скопировать JSON</button><button id=save>Скачать JSON</button>
+<small>Ссылка открывает черновик в «Улье». Она содержит расписание, без фото. Не публикуй её.</small><button id=link>Скопировать ссылку для «Улья»</button><div id=notice role=status></div></section>
+<script>
+const weekScheduleTypes = { activity: 'Занятие', english: 'Английский', trip: 'Путешествие' };
+const weekScheduleDateFormat = new Intl.DateTimeFormat('ru-RU', {
+  weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC'
+});
+function scheduleISO(date) {
+  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+}
+
+function scheduleShift(date, days) {
+  const result = new Date(date);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result.toISOString().slice(0, 10);
+}
+
+function scheduleMonday(date) {
+  return scheduleShift(date, -((new Date(date).getUTCDay() + 6) % 7));
+}
+
+function scheduleText(value, maxLength) {
+  return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
+}
+
+function normalizeScheduleWeek(raw, draft = false) {
+  if (!raw || !Array.isArray(raw.events) || raw.events.length > 100) {
+    throw new Error('В расписании должен быть список событий (до 100 строк).');
+  }
+  const weekStart = scheduleISO(raw.weekStart) && scheduleMonday(raw.weekStart) === raw.weekStart
+    ? raw.weekStart : '';
+  if (!weekStart && !draft) throw new Error('Укажите дату понедельника.');
+  const weekEnd = weekStart && scheduleShift(weekStart, 6);
+  const events = raw.events.map(event => {
+    if (!event || !Object.hasOwn(weekScheduleTypes, event.kind)) {
+      throw new Error('Не удалось определить тип события.');
+    }
+    const title = scheduleText(event.title, 160);
+    const english = event.kind === 'english' || /^(англ(?:\.|ийский)(?:\s*язык)?|английский язык)$/i.test(title);
+    const kind = english ? 'english' : event.kind;
+    const date = scheduleISO(event.date) ? event.date : '';
+    const time = english ? '09:30' : (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(event.time) ? event.time : '');
+    if (!draft && (!title || !date || date < weekStart || date > weekEnd ||
+        (event.time && !time))) {
+      throw new Error('Проверьте название, дату и время каждого события. Дата должна быть в пределах недели.');
+    }
+    return {
+      date, time, kind, title: english ? 'Английский язык' : title,
+      note: scheduleText(event.note, 600), source: event.source === 'trip' ? 'trip' : 'day', cancelled: event.cancelled === true,
+      review: draft ? scheduleText(event.review, 200) : ''
+    };
+  });
+
+  // Places with the same name can be visited on different days.
+  const key = event => event.title.toLocaleLowerCase('ru').replace(/ё/g, 'е')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const combined = [];
+  for (const event of events) {
+    if (event.kind !== 'trip') {
+      combined.push(event);
+      continue;
+    }
+    const dates = new Set(events.filter(other => other.kind === 'trip' && key(other) === key(event) && other.date)
+      .map(other => other.date));
+    const matches = combined.filter(other => other.kind === 'trip' && key(other) === key(event) &&
+      (other.date === event.date || (dates.size <= 1 && (!other.date || !event.date))));
+    const duplicate = event.title && matches[0];
+    if (!duplicate) {
+      combined.push(event);
+      continue;
+    }
+    duplicate.date ||= event.date;
+    if (draft && duplicate.time && event.time && duplicate.time !== event.time) {
+      duplicate.review ||= 'На фото указано разное время. Проверьте время в блоке «Путешествие».';
+    }
+    if (!duplicate.time || (event.time && event.source === 'trip' && duplicate.source !== 'trip')) {
+      duplicate.time = event.time;
+      duplicate.source = event.source;
+    }
+    duplicate.cancelled ||= event.cancelled;
+    if (event.note && !duplicate.note.includes(event.note)) {
+      duplicate.note = [duplicate.note, event.note].filter(Boolean).join(' · ').slice(0, 600);
+    }
+    duplicate.review ||= event.review;
+  }
+  const photoId = /^[a-f0-9-]{36}$/.test(raw.photoId) ? raw.photoId : null;
+  combined.sort((a, b) => a.date.localeCompare(b.date) || (a.time || '99:99').localeCompare(b.time || '99:99'));
+  return {
+    weekStart, theme: scheduleText(raw.theme, 160), photoId,
+    events: combined.map(({ source, ...event }) => event)
+  };
+}
+
+const $=id=>document.getElementById(id)
+let json=''
+const now=new Date()
+$('week').value=scheduleMonday(new Date(+now-now.getTimezoneOffset()*60000).toISOString().slice(0,10))
+async function api(path,data={}){
+ const r=await fetch('/'+path,{method:'POST',headers:{'X-Uley':'1','Content-Type':'application/json'},body:JSON.stringify(data)})
+ const d=await r.json();if(!r.ok)throw Error(d?.error||'Войди повторно.');return d
+}
+function action(id,fn){$(id).onclick=async()=>{ $('msg').textContent='';$(id).disabled=true
+try{await fn()}catch(e){$('msg').textContent=e.message}finally{$(id).disabled=false}}}
+async function statusUI(path){
+ const d=await api(path), ready=Object.keys(d.models).length>0
+ $('login').hidden=ready;$('tools').hidden=!ready
+ $('info').textContent=d.message||(ready?'Подключён ChatGPT. Выбери модель с поддержкой фото.':'Войди через OpenAI и разреши использование лимитов своего плана.')
+ $('model').replaceChildren(new Option('Выбери модель',''),...Object.entries(d.models).map(([v,n])=>new Option(n,v)))
+}
+if(location.origin==='http://127.0.0.1:18453')statusUI('status').catch(e=>$('msg').textContent=e.message)
+action('login',async()=>location.assign((await api('login')).url))
+action('logout',async()=>{await api('logout');location.reload()})
+function show(raw,sample){
+ const d=normalizeScheduleWeek(raw,true);delete d.photoId
+ if(!d.weekStart)throw Error('Не удалось определить неделю.')
+ json=JSON.stringify(d)
+ $('badge').textContent=sample?'ПРИМЕР • ВЫМЫШЛЕННЫЕ ДАННЫЕ':d.weekStart!==$('week').value?'ПРОВЕРЬ ДАТЫ • НЕДЕЛЯ ОТЛИЧАЕТСЯ':'ЧЕРНОВИК'
+ $('theme').textContent=d.theme||d.weekStart
+ $('days').replaceChildren()
+ for(const e of d.events){
+ const a=document.createElement('article'),h=document.createElement('b')
+ h.textContent=(e.date&&scheduleMonday(e.date)===d.weekStart?weekScheduleDateFormat.format(new Date(e.date)):'Проверь дату '+e.date)+'  '+e.time
+ a.append(h,'\n'+[e.cancelled?'Отменено':'',e.title||'Проверь название',e.note,e.review].filter(Boolean).join('\n'));$('days').append(a)}
+ if(!d.events.length)$('days').textContent='Нет событий. Проверь фото.'
+ $('notice').textContent=$('msg').textContent='';$('result').hidden=false;$('result').scrollIntoView()
+}
+action('demo',()=>show({theme:'Зимние забавы',weekStart:'2026-12-28',events:[{kind:'activity',date:'2026-12-28',title:'Лепим снеговика',time:'10:30'},{kind:'english',date:'2026-12-29',title:'Английский'},...[1,2].map(()=>({kind:'trip',date:'2026-12-30',title:'Музей сказки',time:'11:00'}))]},true))
+$('photo').onchange=()=>{const p=$('preview');URL.revokeObjectURL(p.src);p.hidden=true;$('result').hidden=true;if($('photo').files.length){p.src=URL.createObjectURL($('photo').files[0]);p.hidden=false}}
+action('scan',async()=>{
+ const model=$('model').value,week=$('week').value,p=$('preview')
+ if(!model||!week||scheduleMonday(week)!==week||p.hidden)throw Error('Выбери модель, понедельник и фото.')
+ $('result').hidden=true;await p.decode()
+ const c=document.createElement('canvas'),s=Math.min(1,2200/Math.max(p.naturalWidth,p.naturalHeight))
+ c.width=p.naturalWidth*s;c.height=p.naturalHeight*s;c.getContext('2d').drawImage(p,0,0,c.width,c.height)
+ $('msg').textContent='Распознаю…';show(await api('photo',{model,week,image:c.toDataURL('image/jpeg',.91)}),false)
+})
+action('save',()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download='uley-'+JSON.parse(json).weekStart+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)})
+for(const id of ['copy','link'])action(id,async()=>{
+ const value=id==='copy'?json:'https://krematorrr.github.io/sadik/#uley-week='+btoa(Array.from(new TextEncoder().encode(json),x=>String.fromCharCode(x)).join('')).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'')
+ await navigator.clipboard.writeText(value);$('notice').textContent='Скопировано'
+})
+</script></body></html>
