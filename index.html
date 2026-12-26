@@ -45,6 +45,55 @@
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
     .week-schedule-input { display: block; width: 100%; margin-top: .2rem; padding: .35rem .5rem; border: 1px solid #94a3b8; border-radius: .5rem; background: transparent; color: inherit; }
     .week-schedule-input option { color: #0f172a; }
+    .day-actions { grid-column:1/-1; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; padding:9px 0; font-size:12px; scroll-margin-block:12px 92px }
+    .day-actions b { grid-column:1/-1; padding-bottom:3px }
+    .day-actions button { min-height:44px; background:#818cf81c; border-radius:10px; font-weight:600 }
+    .day-actions button[aria-pressed=true] { background:#4f46e5; color:white }
+    .day-card[aria-pressed=true] { outline:2px solid #818cf8; outline-offset:1px }
+    .small-day { display:none }
+    #managePayment button { width:100%; min-height:46px; border-radius:12px; font-weight:650 }
+    .lesson-note { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; min-width:65px }
+    .english-summary progress { appearance:none; height:7px; border-radius:12px; overflow:hidden; background:#94a3b833 }
+    .english-summary progress::-webkit-progress-bar { background:transparent }
+    .english-summary progress::-webkit-progress-value { background:#6366f1; border-radius:12px }
+    .english-summary progress::-moz-progress-bar { background:#6366f1 }
+    .english-summary button { min-height:44px; min-width:44px }
+    @media(max-width:767px) {
+      #englishSection > div:first-child > div:first-child { display:none }
+      #englishSection > div:first-child { padding:6px }
+      .english-summary > div:first-child { width:100% }
+      .english-summary > div:first-child > div { gap:4px; justify-content:space-between }
+      .english-summary h3 { font-size:13px }
+      .english-summary button[onclick^=toggleEngSub] { flex:1; padding:4px; border-radius:12px; font-size:11px }
+      .garden-period { padding:10px; border-left-width:4px }
+      .garden-period h3 { font-size:13px }
+      .garden-header > div:first-child { flex:1; min-width:145px }
+      .garden-header > div:last-child { flex-wrap:wrap }
+      #weekSchedule nav { gap:2px; justify-content:space-between; font-size:13px }
+    }
+    .lesson-card input { min-width:0; max-width:100% }
+    .lesson-card [type=date] { min-height:40px }
+    .lesson-card button, button[onclick^="togglePaid"],button[onclick^="toggleEng"],#weekSchedulePrev,#weekScheduleNext { min-height:44px; min-width:44px }
+    .lesson-card > div:first-child { gap:5px }
+    @media(max-width:767px) {
+      .desktop-day { display:none!important }
+      .small-day { display:flex; flex-direction:column; align-items:center; align-self:center; font-size:10px; font-weight:750; line-height:12px }
+      #calendarContainer .day-card { min-width:0; min-height:49px; padding:4px 2px; align-items:center }
+      #calendarContainer .day-card > span:first-child { justify-content:center }
+      .garden-header + div { margin-top:5px }
+      .garden-header button, #weekScheduleImport, #weekScheduleEdit, #mobileScheduleToggle, #mobileTodayToggle { min-height:44px; min-width:44px }
+      .garden-header { align-items:center }
+      .lesson-card { padding:8px 10px }
+      .lesson-card > div + div { margin-top:0 }
+      .lesson-card button { font-size:12px }
+      #englishSection > div:first-child button, #englishSection label:has(input[type=checkbox]) { min-height:44px }
+      .lesson-card > div:first-child > div { flex-wrap:wrap; justify-content:flex-end; margin-left:auto }
+      .lesson-card > div:first-child > div button { padding-inline:5px }
+      #settingsSection :has(> div > #simulatedTodayInput) { flex-direction:column; align-items:stretch; gap:8px }
+      #settingsSection #simulatedTodayInput { min-width:0; flex:1; min-height:44px }
+      #settingsSection #simulatedTodayInput + button { min-height:44px }
+    }
+    @media(prefers-reduced-motion:reduce) { .tab-animated { animation:none!important } .day-card { transition:none!important } }
   </style>
 </head>
 
@@ -110,6 +159,7 @@
       </header>
 
       <!-- ПРОКРУЧИВАЕМЫЙ КОНТЕНТ -->
+      <button id="simulationBadge" hidden class="bg-amber-200 text-amber-950 text-xs py-2 font-semibold" onclick="resetSimulatedToday()"></button>
       <main class="flex-1 overflow-y-auto no-scrollbar p-3 sm:p-5 pb-24 md:pb-8">
         <div class="max-w-6xl mx-auto space-y-4">
 
@@ -503,6 +553,13 @@
     </div>
   </div>
 
+  <dialog id="managePayment" aria-labelledby="manageTitle" class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 backdrop:bg-slate-950/60 shadow-xl">
+    <h3 id="manageTitle" class="font-bold text-lg"></h3>
+    <p class="text-sm mt-2 mb-5"></p>
+    <button id="paymentEdit" class="bg-indigo-600 text-white">Изменить дату оплаты</button>
+    <button id="paymentRemove" class="text-rose-700 dark:text-rose-300 mt-2">Снять оплату</button>
+    <button onclick="this.closest('dialog').close()" class="border mt-2">Закрыть</button>
+  </dialog>
   <dialog id="paymentDialog" aria-labelledby="paymentTitle" class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 backdrop:bg-slate-950/60 shadow-xl">
     <form id="paymentForm" class="space-y-4">
       <h3 id="paymentTitle" class="font-bold text-lg"></h3>
@@ -726,6 +783,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
   <script src="./week-schedule.js?v=7" defer></script>
-  <script src="./app.js?v=17" defer></script>
+  <script src="./app.js?v=18" defer></script>
 </body>
 </html>

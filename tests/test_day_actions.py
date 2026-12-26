@@ -1,0 +1,96 @@
+import unittest
+import test_mobile_finances as finance
+
+class Actions(unittest.TestCase):
+    setUpClass = classmethod(finance.MobileFinances.setUpClass.__func__)
+    tearDownClass = classmethod(finance.MobileFinances.tearDownClass.__func__)
+    setUp = finance.MobileFinances.setUp
+    open = finance.MobileFinances.open
+    route = finance.MobileFinances.route
+    stored = finance.MobileFinances.stored
+    answer_dialog = finance.MobileFinances.answer_dialog
+    finance_data = finance.MobileFinances.finance_data
+
+    def phone(self):
+        return self.open(self.finance_data(),cloud=False,mobile=True,clock_time='2026-12-10T15:00:00+03:00')
+
+    def test_day_choices(self):
+        p=self.phone()
+        def stats():
+            return p.evaluate('calculateSchedule().subStats[0]')
+        initial=stats()
+        p.click('[data-status=holiday]')
+        self.assertIn('2026-12-10',stats()['holidayDates'])
+        self.assertEqual(stats()['missedCount'],initial['missedCount'])
+        self.assertGreater(stats()['endDate'],initial['endDate'])
+        p.click('[data-status=missed]')
+        self.assertEqual(stats()['missedCount'],initial['missedCount']+1)
+        p.click('[data-status=attended]')
+        self.assertEqual(stats(),initial)
+        p.click('[data-garden-date="2026-12-01"]')
+        self.assertEqual(stats(),initial)
+        p.click('[data-status=holiday]')
+        p.reload()
+        p.click('[data-garden-date="2026-12-01"]')
+        p.click('[data-status=attended]')
+        self.assertEqual(stats(),initial)
+        self.assertFalse(self.errors,self.errors)
+
+    def test_manage(self):
+        p=self.phone()
+        p.click('#mobNav-english')
+        original=self.stored(p)['english']
+        package='[onclick="toggleEngSubPaidAll(9)"]'
+        p.click(package)
+        self.assertIn('5600', ''.join(p.inner_text('#managePayment').split()))
+        self.confirm=False
+        p.click('#paymentRemove')
+        self.assertEqual(self.stored(p)['english'],original)
+        self.assertIn('5600',''.join(self.dialogs[-1][1].split()))
+        self.confirm=True
+        p.click('[onclick="toggleEngLessonPaid(9, 1)"]:visible')
+        p.click('#paymentEdit')
+        finance.MobileFinances.save_payment(self,p,'2026-12-02')
+        lessons=self.stored(p)['english']['subscriptions'][0]['lessons']
+        self.assertEqual([l['paidOn'] for l in lessons],['2026-12-02']+['2026-12-01']*7)
+        p.click(package)
+        p.click('#paymentRemove')
+        self.assertTrue(all(not l['isPaid'] for l in self.stored(p)['english']['subscriptions'][0]['lessons']))
+        p.click('#mobNav-garden')
+        p.click('[onclick="togglePaidStatus(1, event)"]')
+        p.click('#paymentEdit')
+        finance.MobileFinances.save_payment(self,p,'2026-12-04')
+        self.assertEqual(self.stored(p)['subscriptions'][0]['paidOn'],'2026-12-04')
+        self.assertFalse(self.errors,self.errors)
+
+    def test_tabs(self):
+        p=self.phone()
+        p.set_viewport_size(dict(width=320,height=640))
+        p.click('#mobNav-english')
+        main=p.locator('main')
+        main.evaluate('m=>m.scrollTop=410')
+        p.click('#mobNav-analytics')
+        self.assertEqual(main.evaluate('m=>m.scrollTop'),0)
+        p.click('#mobNav-english')
+        self.assertEqual(main.evaluate('m=>m.scrollTop'),410)
+        p.click('#mobNav-english')
+        self.assertEqual(main.evaluate('m=>m.scrollTop'),0)
+        for tab in ['english','garden','settings']:
+            p.click('#mobNav-'+tab)
+            self.assertLessEqual(main.evaluate('m=>m.scrollWidth'),320,tab)
+        self.assertFalse(self.errors,self.errors)
+
+    def test_lesson_edit(self):
+        p=self.phone()
+        p.click('#mobNav-english')
+        card=p.locator('.lesson-card').first
+        card.locator('.lesson-note').click()
+        card.locator('[name=note]').fill('Перенос на среду')
+        card.locator('[name=date]').fill('2026-12-02')
+        card.get_by_text('Сохранить', exact=True).click()
+        p.reload()
+        lesson=self.stored(p)['english']['subscriptions'][0]['lessons'][0]
+        self.assertEqual(lesson['date'],'2026-12-02')
+        self.assertEqual(lesson['note'],'Перенос на среду')
+        self.assertEqual(lesson['paidOn'],'2026-12-01')
+        self.assertFalse(self.errors,self.errors)

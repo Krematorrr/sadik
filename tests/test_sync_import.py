@@ -302,6 +302,7 @@ class SyncImport(unittest.TestCase):
         day = p.locator('[onclick="toggleDayStatus(\'2026-10-12\')"]')
         end = p.evaluate("calculateSchedule().subStats[0].endDate")
         day.click()
+        p.click('[data-status="missed"]')
         self.assertGreater(p.evaluate("calculateSchedule().subStats[0].endDate"), end)
         self.visit_settings(p)
         with p.expect_download() as file:
