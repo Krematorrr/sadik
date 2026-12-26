@@ -94,3 +94,45 @@ class Actions(unittest.TestCase):
         self.assertEqual(lesson['note'],'Перенос на среду')
         self.assertEqual(lesson['paidOn'],'2026-12-01')
         self.assertFalse(self.errors,self.errors)
+
+    def test_garden_moves_english_and_restores_payment(self):
+        for status in ('missed','holiday'):
+            p=self.phone()
+            def lessons():
+                return self.stored(p)['english']['subscriptions'][0]['lessons']
+            original=lessons()
+            p.click('[data-status='+status+']')
+            self.assertEqual(lessons()[3]['status'],'canceled')
+            moved=lessons()[-1]
+            self.assertIn('29.12.2026',p.inner_text('.day-actions'))
+            self.assertEqual((moved['date'],moved['replacementFor']),('2026-12-29',10))
+            self.assertEqual((moved['paidOn'],moved['paymentAmount']),('2026-12-01',700))
+            self.assertEqual(sum(l.get('paymentAmount',0) for l in lessons()),5600)
+            p.reload()
+            p.click('[data-status='+('holiday' if status=='missed' else 'missed')+']')
+            self.assertEqual(len(lessons()),9)
+            p.click('[data-status=attended]')
+            self.assertEqual(lessons(),original)
+            self.assertFalse(self.errors,self.errors)
+
+    def test_manual_move_not_undone_and_skips_absences(self):
+        data=self.finance_data()
+        data['exceptions']['2026-12-29']='missed'
+        data['exceptions']['2026-12-31']='holiday'
+        p=self.open(data,cloud=False,mobile=True,clock_time='2026-12-10T15:00:00+03:00')
+        p.evaluate('toggleEngLessonCancel(9,10)')
+        before=self.stored(p)['english']
+        self.assertEqual(before['subscriptions'][0]['lessons'][-1]['date'],'2027-01-05')
+        p.click('[data-status=missed]')
+        p.click('[data-status=attended]')
+        self.assertEqual(self.stored(p)['english'],before)
+
+    def test_replacement_edited_by_hand(self):
+        p=self.phone()
+        p.click('[data-status=missed]')
+        p.evaluate("changeEngLessonDate(9,state.english.subscriptions[0].lessons.at(-1).id,'2026-12-30')")
+        p.click('[data-status=attended]')
+        lessons=self.stored(p)['english']['subscriptions'][0]['lessons']
+        self.assertEqual(lessons[-1]['date'],'2026-12-30')
+        self.assertEqual(lessons[3]['status'],'canceled')
+        self.assertEqual(sum(l.get('paymentAmount',0) for l in lessons),5600)

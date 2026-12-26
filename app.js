@@ -652,7 +652,7 @@ function getNextTueThuDate(afterIsoStr, exceptions = state.exceptions) {
     d.setDate(d.getDate() + 1);
     const iso = toISODate(d);
     const day = d.getDay();
-    const isHoliday = exceptions[iso] === 'holiday';
+    const isHoliday = ['holiday','missed'].includes(exceptions[iso]);
     if ((day === 2 || day === 4) && !isHoliday) {
       return iso;
     }
@@ -908,21 +908,30 @@ function toggleEngLessonCancel(subId, lessonId) {
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (!lesson) return;
 
+  moveEnglishLesson(sub, lesson);
+  saveState();
+}
+
+// Calendar and English actions share one transfer, including the payment snapshot.
+function moveEnglishLesson(sub, lesson, fromGarden = false) {
   const targetCount = state.english.lessonsPerSub || 8;
 
   if (lesson.status !== 'canceled') {
+    if (fromGarden) lesson.gardenPreviousStatus = lesson.status;
     const priorPayment = {...lesson};
     const wasPaid = Boolean(lesson.isPaid);
     lesson.status = 'canceled';
     markPaidRecord(lesson, false, 0);
-    if (!lesson.note) lesson.note = 'Перенос (+1 занятие)';
+    if (!fromGarden && !lesson.note) lesson.note = 'Перенос (+1 занятие)';
 
     const activeCount = sub.lessons.filter(l => l.status !== 'canceled').length;
-    if (activeCount < targetCount) {
+    if (fromGarden || activeCount < targetCount) {
       const lastDate = sub.lessons.reduce((max, l) => (l.date > max ? l.date : max), lesson.date);
       const nextDate = getNextTueThuDate(lastDate);
+      let id = Date.now();
+      while (sub.lessons.some(l => l.id === id)) id++;
       sub.lessons.push({
-        id: Date.now() + Math.floor(Math.random() * 1000),
+        id,
         date: nextDate,
         replacementFor: lesson.id,
         status: 'planned',
@@ -935,24 +944,57 @@ function toggleEngLessonCancel(subId, lessonId) {
       copyPaidRecord(priorPayment, lesson);
     }
   } else {
-    lesson.status = lesson.date < state.simulatedToday ? 'attended' : 'planned';
-    if (lesson.note === 'Перенос (+1 занятие)') lesson.note = '';
+    const prior = lesson.gardenPreviousStatus;
+    const linked = ['planned', 'attended', 'unvisited_override'].includes(prior);
+    lesson.status = linked ? prior : (lesson.date < state.simulatedToday ? 'attended' : 'planned');
+    delete lesson.gardenPreviousStatus;
+    if (!linked && lesson.note === 'Перенос (+1 занятие)') lesson.note = '';
 
     const activeLessons = sub.lessons.filter(l => l.status !== 'canceled');
-    if (activeLessons.length > targetCount) {
+    if (linked || activeLessons.length > targetCount) {
       let lastAddedIdx = sub.lessons.findIndex(l => l.replacementFor === lesson.id);
-      if (lastAddedIdx === -1) {
+      if (!linked && lastAddedIdx === -1) {
         lastAddedIdx = sub.lessons.findLastIndex(l =>
           !l.replacementFor && l.status === 'planned' && l.note?.startsWith('Добавлено взамен пропуска')
         );
       }
       if (lastAddedIdx !== -1) {
-        const removed = sub.lessons.splice(lastAddedIdx, 1)[0];
+        // A replacement may itself have moved again. Follow its own chain only.
+        let removed = sub.lessons.splice(lastAddedIdx, 1)[0];
+        while (removed.status === 'canceled') {
+          const child = sub.lessons.findIndex(l => l.replacementFor === removed.id);
+          if (child < 0) break;
+          removed = sub.lessons.splice(child, 1)[0];
+        }
         if (removed?.isPaid) copyPaidRecord(removed, lesson);
       }
     }
   }
-  saveState();
+}
+
+// An explicit change to the replacement takes precedence over calendar undo.
+function gardenReplacement(sub, lesson) {
+  const seen = new Set();
+  while (lesson?.gardenPreviousStatus && !seen.has(lesson.id)) {
+    seen.add(lesson.id);
+    lesson = sub.lessons.find(l => l.replacementFor === lesson.id);
+  }
+  return lesson;
+}
+
+function syncGardenLessons(iso, absent) {
+  for (const sub of state.english.subscriptions) {
+    for (const lesson of sub.lessons.filter(l => l.date === iso)) {
+      if (absent && lesson.status !== 'canceled') {
+        moveEnglishLesson(sub, lesson, true);
+      } else if (!absent && lesson.status === 'canceled' && lesson.gardenPreviousStatus) {
+        const replacement = gardenReplacement(sub, lesson);
+        if (replacement?.status === 'planned' && !replacement.editedReplacement) {
+          moveEnglishLesson(sub, lesson, true);
+        }
+      }
+    }
+  }
 }
 
 function toggleEngLessonAttended(subId, lessonId) {
@@ -981,6 +1023,7 @@ function saveLessonEdit(event, subId, lessonId) {
   const lesson = state.english.subscriptions.find(s=>s.id===subId)?.lessons.find(l=>l.id===lessonId);
   const fields = event.currentTarget.elements;
   if (!lesson || !scheduleISO(fields.date.value)) return;
+  if (lesson.replacementFor && (lesson.date !== fields.date.value || lesson.note !== fields.note.value.trim())) lesson.editedReplacement = true;
   if (lesson.date !== fields.date.value) delete lesson.beforeShift;
   lesson.date = fields.date.value;
   lesson.note = fields.note.value.trim();
@@ -993,6 +1036,7 @@ function changeEngLessonDate(subId, lessonId, newDate) {
   if (!sub) return;
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (lesson) {
+    if (lesson.replacementFor && lesson.date !== newDate) lesson.editedReplacement = true;
     delete lesson.beforeShift;
     lesson.date = newDate;
     saveState();
@@ -1004,6 +1048,7 @@ function changeEngLessonNote(subId, lessonId, newNote) {
   if (!sub) return;
   const lesson = sub.lessons.find(l => l.id === lessonId);
   if (lesson) {
+    if (lesson.replacementFor && lesson.note !== newNote) lesson.editedReplacement = true;
     lesson.note = newNote;
     saveState();
   }
@@ -1667,8 +1712,14 @@ function gardenStatus(info) {
 
 function gardenActions(iso, info) {
   const normal = isAttendanceDue(iso) ? 'Посещение' : 'По плану';
+  const transfers = state.english.subscriptions.flatMap(sub => sub.lessons
+    .filter(l => l.date === iso && l.gardenPreviousStatus)
+    .map(l => gardenReplacement(sub, l))
+    .filter(l => l && l.status !== 'canceled')
+    .map(l => formatHumanDate(l.date)));
   return `<div class="day-actions" role="group" aria-label="Статус дня">
     <b>${iso === state.simulatedToday ? 'Сегодня · ' : ''}${formatHumanDate(iso)} · ${gardenStatus(info)}</b>
+    ${transfers.length ? `<span style="grid-column:1/-1" role="status">Английский перенесён на ${transfers.join(', ')}</span>` : ''}
     ${[['attended',normal],['missed','Пропуск'],['holiday','Выходной']].map(([key,label]) =>
       `<button type="button" data-status="${key}" aria-pressed="${info.status===key}" onclick="toggleDayStatus('${iso}','${key}')">${label}</button>`).join('')}
   </div>`;
@@ -1707,6 +1758,7 @@ function toggleDayStatus(isoDate, status) {
   if (status === 'attended') delete state.exceptions[isoDate];
   else state.exceptions[isoDate] = status;
   selectedGardenDay = isoDate;
+  if (current === 'attended' || status === 'attended') syncGardenLessons(isoDate, status !== 'attended');
 
   if (isArchiveToggle) {
     const wasConsuming = (current === 'missed' || current === 'holiday');
@@ -2272,6 +2324,8 @@ function normalizeIncomingState(raw) {
       sub.lessons.forEach((lesson, j) => {
         const label = name + ', урок №' + (j + 1);
         check(record(lesson) && date(lesson.date) &&
+          (lesson.gardenPreviousStatus === undefined || (lesson.status === 'canceled' &&
+            ['planned','attended','unvisited_override'].includes(lesson.gardenPreviousStatus))) &&
           (lesson.beforeShift === undefined || date(lesson.beforeShift)) &&
           ['planned', 'attended', 'canceled', 'unvisited_override'].includes(lesson.status) &&
           optionalBool(lesson.isPaid) && validPayment(lesson) && (lesson.note === undefined || typeof lesson.note === 'string'), label);
