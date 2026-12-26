@@ -323,15 +323,7 @@ function sendTestSystemPush() {
     requestSystemPushPermission();
     return;
   }
-  const { subStats } = calculateSchedule();
-  const engStats = enrichEnglishSubscriptions();
-  const activeSub = subStats.find(s => !s.isPast) || subStats[0];
-  const activeEng = engStats[engStats.length - 1];
-
-  triggerSystemPush(
-    '🐝 Детский клуб «Улей»',
-    `Сад (Период #${activeSub?.index || 1}): отхожено ${activeSub?.completedCount || 0}/20 дн.\nАнглийский (#${activeEng?.index || 1}): посещено ${activeEng?.attendedCount || 0}/8, оплачено ${activeEng?.paidLessonsCount || 0}/8.`
-  );
+  triggerSystemPush('🐝 Детский клуб «Улей»',notificationSummary());
 }
 
 // =========================================================================
@@ -1456,6 +1448,83 @@ function renderAnalytics(subStats, engStats, dayMap) {
       (future?'':row('Остаток на '+formatHumanDate(cutoff),active?active.left+(isGarden?' дн.':' зан.'):'Нет активного',kind+'-balance')+
         applicable.map(p=>`<div class="mt-2 border-t border-slate-400/40 pt-1 ${muted}">${p.title} · ${money(p.price/p.count)} за ${isGarden?'день':'урок'}<br>Окончание по плану ${formatHumanDate(p.end)} · осталось ${p.left} из ${p.count}${row('Предоплата',money(p.credit))}</div>`).join('')),true);
   }
+  // Attendance follows the same cutoff and manual overrides as the calendar.
+  function attendancePanel() {
+    const buckets = new Map();
+    function bucket(date) {
+      const key = date.slice(0,7);
+      if (!buckets.has(key)) buckets.set(key,{garden:0,english:0,moved:0});
+      return buckets.get(key);
+    }
+    let gardenVisits = 0, englishVisits = 0;
+    if (m.garden) {
+      for (const day of days) {
+        if (day.status === 'missed') bucket(day.date).garden++;
+        if (day.isCompletedVisit) { gardenVisits++; bucket(day.date); }
+      }
+      for (const visit of by(consumed,'hourly')) {
+        if (!dayMap[visit.date]?.isCompletedVisit) { gardenVisits++; bucket(visit.date); }
+      }
+    }
+    if (m.english) for (const lesson of lessons) {
+      if (lesson.status === 'canceled') bucket(lesson.date).moved++;
+      else if (lesson.effectiveCompleted) { englishVisits++; bucket(lesson.date); }
+      else if (lesson.status === 'unvisited_override' || isAttendanceDue(lesson.date)) bucket(lesson.date).english++;
+    }
+    const months = [...buckets.keys()].sort().reverse();
+    const total = key=>months.reduce((n,k)=>n+buckets.get(k)[key],0);
+    function rate(name,key,visits) {
+      const count = visits+total(key);
+      const value = count ? (100*visits/count).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%' : '—';
+      return `<div class="rate-row">${row(name,value,key+'-rate')}<progress aria-label="${name} · посещаемость" max="${count||1}" value="${visits}"></progress>
+        <p class="${muted}">${count ? 'Посещено '+visits+' из '+count+' · пропуски '+total(key) : 'Нет прошедших занятий'}${key==='english'?' · переносы '+total('moved'):''}</p></div>`;
+    }
+    const lines = months.map(k=>{
+      const b = buckets.get(k);
+      return `<div class="absence-line"><span>${esc(label(k+'-01'))}</span>${m.garden?'<b>'+b.garden+'</b>':''}${m.english?'<b>'+b.english+'</b><span>'+b.moved+'</span>':''}</div>`;
+    }).join('');
+    return `<section class="${panel}" id="attendanceReport"><h2 class="font-bold">Посещаемость</h2>
+      ${m.garden?rate('Сад','garden',gardenVisits):''}${m.english?rate('Английский','english',englishVisits):''}
+      <details class="mt-2 text-sm"><summary class="font-semibold cursor-pointer">Пропуски по месяцам</summary>
+      ${lines ? '<div class="absence-line"><span>Месяц</span>'+(m.garden?'<span>Сад</span>':'')+(m.english?'<span>Англ.</span><span>Переносы</span>':'')+'</div>'+lines : 'За период нет данных'}
+      <p class="mt-2 ${muted}">Учитываются посещения и пропуски за выбранный период. Выходные без посещения, будущие даты и перенесённые уроки исключены из процента. Для просмотра нескольких месяцев выберите год или всё время.</p></details></section>`;
+  }
+  function endings() {
+    function line(title,sub,remaining,unit) {
+      if (!sub) return row(title,'Нет активного');
+      return row(title+' №'+sub.index,formatHumanDate(sub.endDate))+
+        '<p class="'+muted+'">Осталось по расписанию · '+remaining+' '+unit+'</p>';
+    }
+    const g = subStats.find(s=>s.endDate>=today && s.remainingVisits>0);
+    const e = engStats.find(s=>s.endDate>=today && s.enrichedLessons.some(l=>l.date>=today && !l.effectiveCompleted && l.status==='planned'));
+    const due = e?.enrichedLessons.filter(l=>l.date>=today && l.status==='planned' && !l.effectiveCompleted).length;
+    return fold('Прогноз окончания абонементов',
+      '<p class="'+muted+'">На '+formatHumanDate(today)+' · ближайший незавершённый период по текущему расписанию с учётом переносов.</p>'+
+      (m.garden?line('Сад',g,g?.remainingVisits,'дн.'):'')+
+      (m.english?line('Английский',e,due,'зан.'):''));
+  }
+  function compareYears() {
+    const last = Number(today.slice(0,4));
+    const current = analPeriodType==='all' ? last : analYear;
+    if (current>last) return '';
+    const partial = current===last && !today.endsWith('12-31');
+    const limit = partial ? today.slice(5) : '12-31';
+    const range = y=>m.dated.filter(r=>r.date.startsWith(y+'-') && r.date.slice(5)<=limit);
+    const a=range(current), b=range(current-1);
+    const delta=roundMoney(sum(a)-sum(b));
+    const change = sum(b) ? (delta>0?'+':'')+(delta*100/sum(b)).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%' : 'нет базы для %';
+    const category = (title,kinds)=>{
+      const amount = rows=>money(sum(rows.filter(r=>kinds.includes(r.kind))));
+      return '<div class="year-line"><span>'+title+'</span><span>'+amount(b)+'</span><span>'+amount(a)+'</span></div>';
+    };
+    return fold('Сравнение расходов · '+(current-1)+' и '+current,
+      '<p class="'+muted+'">'+(partial?'С 1 января по '+formatShortDate(today)+' каждого года. ':'Полные календарные годы. ')+'Только платежи с датой, с учётом фильтра.</p>'+
+      '<div class="year-line"><span>Расходы</span><b>'+(current-1)+'</b><b>'+current+'</b></div>'+
+      (m.garden?category('Сад',['garden','hourly']):'')+(m.english?category('Английский',['english']):'')+
+      (m.garden?category('Дополнительно',['extra']):'')+
+      '<div class="year-line"><b>Итого</b><b data-metric="year-before">'+money(sum(b))+'</b><b data-metric="year-now">'+money(sum(a))+'</b></div>'+
+      row('Разница',(delta>0?'+':'')+money(delta),'year-delta')+'<p class="text-right '+muted+'">'+change+'</p>',analPeriodType==='year');
+  }
   const trendEnd = monthStart(future?today:cutoff,0);
   const trend = Array.from({length:trendMonths},(_,i)=>{
     const date = monthStart(trendEnd,i-trendMonths+1);
@@ -1575,7 +1644,7 @@ function renderAnalytics(subStats, engStats, dayMap) {
     otherPackages.map(s=>`<details class="border-t border-slate-400/40 text-sm">
       <summary class="cursor-pointer py-3">Английский №${s.index} · ${s.isFullyPaid?'Оплачен': 'К оплате '+money(s.remainingToPay)}</summary>
       ${packageActions(s,[],'other')}</details>`).join('')) : '';
-  el.innerHTML = summary+'<div id="chargeDetails" class="'+panel+'" hidden></div>'+annual+
+  el.innerHTML = summary+'<div id="chargeDetails" class="'+panel+'" hidden></div>'+attendancePanel()+endings()+annual+compareYears()+
     `<p class="${muted}">Услуги рассчитаны по цене пакета и посещениям с учётом почасовых суббот. Допрасходы входят только в платежи. Остатки рассчитаны по сохранённым данным.</p>`+
     (m.garden?direction('garden','Сад'):'')+(m.english?direction('english','Английский'):'')+
     fold('История операций',groupedEntries(history,'history') || 'Нет платежей за период')+
@@ -2184,7 +2253,7 @@ function updateMainBanner() {
 // Генерация баннера Сада (вызывается из render)
 function checkPaymentNotifications(subStats, currentSub) {
   window._cachedGardenBannerHtml = '';
-  if (!currentSub || !Array.isArray(subStats)) return;
+  if (!prefs.gardenAlerts || !currentSub || !Array.isArray(subStats)) return;
 
   const daysLeft = currentSub.remainingAfterToday ?? 0;
   
@@ -2206,7 +2275,7 @@ function checkPaymentNotifications(subStats, currentSub) {
   const isDebt = !currentSub.isPaid;
   const isTimeToPayNext = currentSub.isPaid && daysLeft <= 5 && !targetSub.isPaid;
 
-  if (isDebt || isTimeToPayNext) {
+  if (isDebt || (prefs.renewal && isTimeToPayNext)) {
     const alertMessage = isDebt 
       ? `Не оплачен текущий Период сада #${targetSub.index} с ${formatHumanDate(targetSub.startDate)}`
       : `Конец периода #${currentSub.index}: ${formatHumanDate(currentSub.endDate)}`;
@@ -2229,6 +2298,7 @@ function checkPaymentNotifications(subStats, currentSub) {
 // Генерация баннера Английского (вызывается из render)
 function checkEnglishNotifications(engStats) {
   window._cachedEnglishBannerHtml = '';
+  if (!prefs.englishAlerts) return;
   if (!Array.isArray(engStats) || engStats.length === 0) return;
 
   const activeEngSub = engStats.find(s => s.remainingCount > 0) || engStats[engStats.length - 1];
@@ -2253,7 +2323,7 @@ function checkEnglishNotifications(engStats) {
   }
 
   // 2. Осталось 1-2 занятия — напоминание о следующем абонементе
-  if (activeEngSub.remainingCount <= 2) {
+  if (prefs.renewal && activeEngSub.remainingCount <= 2) {
     const nextIndex = activeEngSub.index + 1;
     const nextSub = engStats.find(s => s.index === nextIndex);
     const nextIsPaid = nextSub && nextSub.remainingToPay === 0 && nextSub.paidLessonsCount >= nextSub.activeTotal;
@@ -2805,33 +2875,74 @@ async function sendTelegramText(text, silent = false) {
 
 function sendTestTelegramMessage() {
   saveTelegramConfig();
-  const { subStats } = calculateSchedule();
-  const engStats = enrichEnglishSubscriptions();
-  const activeSub = subStats.find(s => !s.isPast) || subStats[0];
-  const activeEng = engStats[engStats.length - 1];
-
-  const msg = `🐝 Детский клуб «Улей» (Сводка)
-
-` +
-    `1️⃣ Основной сад (Период #${activeSub?.index || 1}):
-` +
-    `• Даты: ${formatHumanDate(activeSub?.startDate)} — ${formatHumanDate(activeSub?.endDate)}
-` +
-    `• Отхожено: ${activeSub?.completedCount || 0}/20 (пропусков: ${activeSub?.missedCount || 0})
-
-` +
-    `2️⃣ 🎓 Английский язык (Абонемент #${activeEng?.index || 1}):
-` +
-    `• Посещено: ${activeEng?.attendedCount || 0}/${activeEng?.activeTotal || 8} зан.
-` +
-    `• Оплачено: ${activeEng?.paidLessonsCount || 0}/${activeEng?.activeTotal || 8} (${(activeEng?.paidAmount || 0).toLocaleString('ru-RU')} ₽)`;
-
-  sendTelegramText(msg, false);
+  sendTelegramText('🐝 Детский клуб «Улей»\n'+notificationSummary(), false);
 }
 
 // =========================================================================
 // 9. ГЛАВНЫЙ РЕНДЕР ИНТЕРФЕЙСА
 // =========================================================================
+const preferenceKey = 'uley-display-v1';
+const defaultPrefs = {
+  accent:'indigo', today:true, upcoming:true, periods:true, calendarFirst:true,
+  compact:false, englishMarks:true, gardenAlerts:true, englishAlerts:true, renewal:true,
+  noticeVisits:true, noticePayments:true, noticeDates:true
+};
+function readPreferences() {
+  const prefs = {...defaultPrefs};
+  try {
+    const raw = JSON.parse(localStorage.getItem(preferenceKey));
+    for (const k of Object.keys(prefs)) if (typeof prefs[k]==='boolean' && typeof raw?.[k]==='boolean') prefs[k]=raw[k];
+    if (['indigo','teal','rose','ocean'].includes(raw?.accent)) prefs.accent=raw.accent;
+  } catch {}
+  return prefs;
+}
+let prefs = readPreferences();
+function applyPreferences() {
+  const root = document.documentElement;
+  root.dataset.accent = prefs.accent;
+  root.classList.toggle('compact-days',prefs.compact);
+  for (const [id,show] of Object.entries({todayOverview:prefs.today,mobileTodayToggle:prefs.today,
+      weekScheduleUpcoming:prefs.upcoming,subscriptionsContainer:prefs.periods})) {
+    document.getElementById(id).classList.toggle('pref-hidden',!show);
+  }
+  for (const input of document.querySelectorAll('#personalize input')) {
+    input.checked = input.type==='radio' ? input.value===prefs.accent : prefs[input.name];
+  }
+}
+function updatePreferences(next) {
+  if (!next.noticeVisits && !next.noticePayments && !next.noticeDates) {
+    applyPreferences();
+    return notifyUser('Выберите хотя бы один пункт для сводки.');
+  }
+  try { localStorage.setItem(preferenceKey,JSON.stringify(next)); }
+  catch { applyPreferences(); return notifyUser('Не удалось сохранить настройки устройства.'); }
+  prefs = next;
+  applyPreferences();
+  render();
+}
+document.getElementById('personalize').onchange = ({target})=>{
+  if (Object.hasOwn(defaultPrefs,target.name)) updatePreferences({...prefs,[target.name]:target.type==='radio'?target.value:target.checked});
+};
+document.getElementById('resetDisplay').onclick = ()=>updatePreferences({...defaultPrefs});
+applyPreferences();
+
+function notificationSummary() {
+  const {subStats} = calculateSchedule();
+  const eng = enrichEnglishSubscriptions();
+  const garden = subStats.find(s=>!s.isPast) || subStats.at(-1);
+  const english = eng.find(s=>!s.isPast && s.remainingCount>0) || eng.at(-1);
+  function summary(title,s,count,total,amount) {
+    if (!s) return '';
+    const lines = [];
+    if (prefs.noticeVisits) lines.push('посещено '+count+'/'+total);
+    if (prefs.noticePayments) lines.push(amount>0?'к оплате '+amount.toLocaleString('ru-RU')+' ₽':'оплачено');
+    if (prefs.noticeDates && s.endDate) lines.push('до '+formatHumanDate(s.endDate));
+    return title+' №'+s.index+' · '+(lines.join(' · ') || 'нет даты окончания');
+  }
+  return [summary('Сад',garden,garden?.completedCount,state.daysPerSub,garden?.isPaid?0:garden?.price),
+    summary('Английский',english,english?.attendedCount,english?.activeTotal,english?.remainingToPay)].filter(Boolean).join('\n') || 'Нет абонементов';
+}
+
 const gardenMobileLayout = window.matchMedia('(max-width: 767px)');
 for (const [buttonId, panelId] of [['mobileTodayToggle', 'todayOverview'], ['mobileScheduleToggle', 'weekSchedule']]) {
   const button = document.getElementById(buttonId);
@@ -2845,7 +2956,7 @@ for (const [buttonId, panelId] of [['mobileTodayToggle', 'todayOverview'], ['mob
 function syncGardenCalendarLayout() {
   const calendar = document.getElementById('calendarContainer');
   const week = document.getElementById('weekSchedule');
-  if (gardenMobileLayout.matches) {
+  if (gardenMobileLayout.matches && prefs.calendarFirst) {
     if (week.nextElementSibling !== calendar) week.after(calendar);
   } else if (calendar.parentElement.lastElementChild !== calendar) {
     calendar.parentElement.append(calendar);
@@ -3246,7 +3357,7 @@ function render() {
         const dObj = new Date(iso + 'T00:00:00');
         const isWeekend = (dObj.getDay() === 0 || dObj.getDay() === 6);
         const isToday = (iso === state.simulatedToday);
-        const engInfo = englishDateMap[iso];
+        const engInfo = prefs.englishMarks && englishDateMap[iso];
         const isSubHidden = info && info.subIndex && hiddenSubIndices.has(info.subIndex);
         const isDimmedByFilter = highlightedSubIndex && (!info || info.subIndex !== highlightedSubIndex);
 

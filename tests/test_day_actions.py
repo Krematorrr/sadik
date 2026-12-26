@@ -186,3 +186,59 @@ class Actions(unittest.TestCase):
         p.click('#noticeBar button:first-of-type')
         self.assertEqual(self.stored(p)['updatedAt'],123)
         self.assertIn('другой вкладке',p.inner_text('#noticeBar'))
+
+    def test_rates_months_forecasts_years(self):
+        d=self.finance_data()
+        d['exceptions']['2026-12-04']='holiday'
+        d['extraExpenses'] += [dict(id=21,date='2025-12-09',amount=200,note='До границы'),
+                               dict(id=22,date='2025-12-15',amount=500,note='После границы')]
+        d['english']['subscriptions'][0]['lessons'][0]['status']='unvisited_override'
+        p=self.open(d,mobile=True,cloud=False,clock_time='2026-12-10T15:00:00+03:00')
+        p.evaluate('toggleEngLessonCancel(9,3)')
+        p.click('#mobNav-analytics')
+        self.assertEqual(p.inner_text('[data-metric=garden-rate]'),'85,7%')
+        self.assertEqual(p.inner_text('[data-metric=english-rate]'),'66,7%')
+        p.get_by_text('Пропуски по месяцам',exact=True).click()
+        self.assertEqual(p.locator('.absence-line').last.locator('b,span').all_text_contents()[1:],['1','1','1'])
+        p.get_by_text('Прогноз окончания абонементов',exact=True).click()
+        self.assertIn('29.12.2026',p.locator('details').filter(has_text='Прогноз окончания').inner_text())
+        p.get_by_label('Период',exact=True).select_option('year')
+        self.assertEqual(finance.MobileFinances.money(self,p,'year-before'),'200₽')
+        self.assertEqual(finance.MobileFinances.money(self,p,'year-now'),'34400₽')
+        p.get_by_label('Направление',exact=True).select_option('english')
+        self.assertEqual(finance.MobileFinances.money(self,p,'year-before'),'0₽')
+        self.assertEqual(p.locator('[data-metric=garden-rate]').count(),0)
+        self.assertFalse(self.errors,self.errors)
+
+    def test_local_display(self):
+        d=self.finance_data()
+        d['subscriptions'][0]=dict(id=1,price=28800,isPaid=False)
+        d['weekSchedules']=[dict(weekStart='2026-12-07',theme='Зима',events=[
+            dict(kind='trip',date='2026-12-11',title='Музей')])]
+        p=self.open(d,mobile=True,cloud=False,clock_time='2026-12-10T15:00:00+03:00')
+        before=self.stored(p)
+        self.assertTrue(p.is_visible('#paymentAlertContainer'))
+        self.assertTrue(p.is_visible('#weekScheduleUpcoming'))
+        p.click('#mobNav-settings')
+        p.click('#personalize summary')
+        p.check('#personalize [value=teal]')
+        for key in ['today','periods','upcoming','englishMarks','calendarFirst','gardenAlerts','noticePayments']:
+            p.uncheck('#personalize [name='+key+']')
+        p.check('#personalize [name=compact]')
+        self.assertEqual(before,self.stored(p))
+        p.reload()
+        self.assertEqual(p.get_attribute('html','data-accent'),'teal')
+        self.assertTrue(p.evaluate("document.documentElement.classList.contains('compact-days')"))
+        for el in ['#mobileTodayToggle','#subscriptionsContainer','#weekScheduleUpcoming','#paymentAlertContainer']:
+            self.assertFalse(p.is_visible(el))
+        self.assertTrue(p.is_visible('#mobileScheduleToggle'))
+        self.assertNotIn('английский',p.get_attribute('[data-garden-date="2026-12-10"]','aria-label'))
+        self.assertNotIn('оплат',p.evaluate('notificationSummary()'))
+        p.click('#mobNav-settings')
+        p.click('#personalize summary')
+        p.click('#resetDisplay')
+        p.click('#mobNav-garden')
+        self.assertTrue(p.is_visible('#paymentAlertContainer'))
+        self.assertEqual(p.get_attribute('html','data-accent'),'indigo')
+        self.assertEqual(before,self.stored(p))
+        self.assertFalse(self.errors,self.errors)

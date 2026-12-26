@@ -126,6 +126,38 @@
       button { transition:background-color .15s,box-shadow .15s }
       button:active { filter:brightness(.95) }
     }
+    :root { --accent:#4f46e5; --light-accent:#a5b4fc }
+    :root[data-accent=teal] { --accent:#0f766e; --light-accent:#5eead4 }
+    :root[data-accent=rose] { --accent:#be185d; --light-accent:#f9a8d4 }
+    :root[data-accent=ocean] { --accent:#0369a1; --light-accent:#7dd3fc }
+    :root[data-accent] { --ui-ink:var(--accent); --ui-fill:color-mix(in srgb,var(--accent) 8%,white); --ui-edge:color-mix(in srgb,var(--accent) 35%,white); accent-color:var(--accent) }
+    :root.dark[data-accent] { --ui-ink:var(--light-accent); --ui-fill:color-mix(in srgb,var(--accent) 24%,#0f172a); --ui-edge:color-mix(in srgb,var(--accent) 65%,#334155) }
+    .pref-hidden { display:none!important }
+    html[data-accent] :is(button.bg-indigo-600,.day-actions button[aria-pressed=true]) { background:var(--accent); color:white }
+    html[data-accent] :is([id^=mobNavBg-].bg-indigo-100,[id^=deskNav-].bg-indigo-50) { background:var(--ui-fill); color:var(--ui-ink) }
+    html[data-accent] :is([id^=mobNavText-].text-indigo-700,.text-indigo-600,.text-indigo-700) { color:var(--ui-ink) }
+    html[data-accent] .day-card[aria-pressed=true], html[data-accent] #analyticsContainer [aria-controls=chargeDetails][aria-expanded=true] { outline-color:var(--accent) }
+    html.compact-days #calendarContainer .day-card { min-height:40px; padding:3px; gap:2px }
+    html.compact-days #calendarContainer .desktop-day { display:none!important }
+    html.compact-days #calendarContainer .small-day { display:flex; align-self:center; gap:3px; font-size:11px; font-weight:700; line-height:1 }
+    .rate-row { margin-top:10px }
+    .rate-row progress { width:100%; appearance:none; display:block; height:7px; border-radius:10px; overflow:hidden; background:#94a3b833; margin:1px 0 5px }
+    .rate-row progress::-webkit-progress-bar { background:transparent }
+    .rate-row progress::-webkit-progress-value, html[data-accent] .english-summary progress::-webkit-progress-value { background:var(--accent); border-radius:10px }
+    .rate-row progress::-moz-progress-bar { background:var(--accent) }
+    .absence-line,.year-line { display:grid; grid-template-columns:minmax(0,1fr); grid-auto-flow:column; grid-auto-columns:minmax(15%,auto); padding:9px 0; gap:7px; text-align:right; font-size:12px; border-bottom:1px solid #94a3b844; overflow-wrap:anywhere }
+    .year-line { grid-template-columns:1.15fr 1fr 1fr; font-variant-numeric:tabular-nums }
+    .absence-line>:first-child,.year-line>:first-child { text-align:left }
+    #personalize summary { min-height:44px; font-size:16px; font-weight:750; cursor:pointer; padding-top:8px }
+    #personalize fieldset { min-width:0; margin:12px 0; border-top:1px solid #94a3b844 }
+    #personalize legend { font-weight:700; padding-right:10px; color:var(--ui-ink) }
+    #personalize label { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:44px; cursor:pointer }
+    #personalize input[type=checkbox] { width:20px; height:20px; flex-shrink:0 }
+    #personalize .palette { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:10px }
+    #personalize .palette label { justify-content:flex-start; border:1px solid #94a3b855; border-radius:12px; padding:5px 8px; font-size:12px; gap:6px }
+    .palette label:has(:checked) { background:var(--ui-fill); outline:2px solid var(--accent) }
+    .palette input { appearance:none; background:var(--swatch); width:20px; height:20px; border-radius:50%; flex:none }
+    .palette input:checked:after { display:block; content:'✓'; color:white; text-align:center; line-height:20px; font-weight:bold }
   </style>
 </head>
 
@@ -431,6 +463,38 @@
           <!-- ВКЛАДКА 4: НАСТРОЙКИ И УПРАВЛЕНИЕ                               -->
           <!-- =============================================================== -->
           <div id="settingsSection" class="hidden space-y-4">
+            <details id="personalize" class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-4 py-2 text-sm">
+              <summary>Оформление и уведомления</summary>
+              <p class="text-xs text-slate-500 dark:text-slate-300">Изменения сохраняются на этом устройстве.</p>
+              <fieldset><legend>Акцентный цвет</legend><div class="palette">
+                <label><input type="radio" name="accent" style="--swatch:#4f46e5" value="indigo">Индиго</label>
+                <label><input type="radio" name="accent" style="--swatch:#0f766e" value="teal">Мята</label>
+                <label><input type="radio" name="accent" style="--swatch:#0369a1" value="ocean">Океан</label>
+                <label><input type="radio" name="accent" style="--swatch:#be185d" value="rose">Малина</label>
+              </div></fieldset>
+              <fieldset><legend>Главный экран</legend>
+                <label>Сводка «Сегодня»<input type="checkbox" name="today"></label>
+                <label>Ближайшее мероприятие<input type="checkbox" name="upcoming"></label>
+                <label>Карточки абонементов сада<input type="checkbox" name="periods"></label>
+              </fieldset>
+              <fieldset><legend>Календарь</legend>
+                <label>Выше абонементов на телефоне<input type="checkbox" name="calendarFirst"></label>
+                <label>Компактные ячейки<input type="checkbox" name="compact"></label>
+                <label>Отметки английского<input type="checkbox" name="englishMarks"></label>
+              </fieldset>
+              <fieldset><legend>Напоминания в приложении</legend>
+                <label>Оплата сада<input type="checkbox" name="gardenAlerts"></label>
+                <label>Оплата английского<input type="checkbox" name="englishAlerts"></label>
+                <label>Скорое продление абонементов<input type="checkbox" name="renewal"></label>
+              </fieldset>
+              <fieldset><legend>Сводка для Push и Telegram</legend>
+                <label>Посещения<input type="checkbox" name="noticeVisits"></label>
+                <label>Оплата и остаток<input type="checkbox" name="noticePayments"></label>
+                <label>Даты окончания<input type="checkbox" name="noticeDates"></label>
+              </fieldset>
+              <p class="text-xs text-slate-500 dark:text-slate-300">Состав сводки применяется при тестовой отправке. Автоматическая рассылка не включается.</p>
+              <button id="resetDisplay" class="action my-3" type="button">Вернуть стандартные настройки</button>
+            </details>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
 
               <div class="bg-white dark:bg-slate-900 p-5 rounded-2xl shadow-sm border border-slate-200 dark:border-slate-800 space-y-4">
@@ -828,6 +892,6 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
   <script src="./week-schedule.js?v=8" defer></script>
-  <script src="./app.js?v=20" defer></script>
+  <script src="./app.js?v=21" defer></script>
 </body>
 </html>
