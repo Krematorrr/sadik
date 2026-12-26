@@ -173,6 +173,10 @@ class WeekSchedule(unittest.TestCase):
         self.wait_text(p, '#weekScheduleChanges', 'Уйдут старые записи')
         self.assertEqual(len(self.stored(p)['weekSchedules'][0]['events']), 5)
         p.get_by_role('button', name='Сохранить неделю').click()
+        p.click('#decisionDialog [value=no]')
+        self.assertEqual(len(self.stored(p)['weekSchedules'][0]['events']), 5)
+        p.get_by_role('button', name='Сохранить неделю').click()
+        p.click('#decisionDialog [value=yes]')
         self.wait_text(p, '#weekScheduleSummary', 'Новая тема')
         self.assertEqual(p.locator('#weekScheduleDays h3:visible').count(), 5)
         self.assertFalse(p.get_by_role('button', name='Открыть исходное фото').is_visible())
@@ -186,6 +190,35 @@ class WeekSchedule(unittest.TestCase):
         }'''))
         self.assertFalse(self.errors, self.errors)
 
+
+    def test_photo_export_jump_and_cleanup(self):
+        import base64
+        photo=(Path(__file__).resolve().parents[1]/'icon.jpg').read_bytes()
+        ids=[f'00000000-0000-0000-0000-{i:012}' for i in range(3)]
+        data=dict(sync.STUB,weekSchedules=[dict(WEEK,photoId=ids[0])])
+        p=self.open(data,cloud=False,mobile=True,clock_time='2026-12-02T10:00:00+03:00')
+        p.evaluate("""async ([ids,image])=>{
+          const file=await unpackSchedulePhoto({format:'uley-week-v1',photo:image});
+          for(const id of ids) await schedulePhoto(id,file);
+          localStorage.setItem(REPLACEMENT_BACKUP_KEY,JSON.stringify({weekSchedules:[{photoId:ids[1]}]}));
+        }""",[ids,'data:image/jpeg;base64,'+base64.b64encode(photo).decode()])
+        p.reload()
+        p.click('#weekScheduleUpcoming')
+        self.assertTrue(p.is_visible('#weekScheduleDays .special-event'))
+        with p.expect_download() as download:
+            p.click('#weekScheduleExport')
+        bundle=json.loads(Path(download.value.path()).read_text())
+        self.assertEqual(base64.b64decode(bundle['photo'].split(',')[1]),photo)
+        self.assertNotIn('photoId',bundle)
+        self.assertEqual(bundle['format'],'uley-week-v1')
+        p.fill('#weekScheduleJump','2026-12-25')
+        self.assertIn('21.12',p.inner_text('#weekScheduleDates'))
+        p.click('#mobNav-settings')
+        p.click('#cleanupPhotos')
+        p.click('#decisionDialog [value=yes]')
+        self.wait_text(p,'#noticeBar','Удалено фотографий')
+        self.assertEqual(p.evaluate('schedulePhoto()'),ids[:2])
+        self.assertFalse(self.errors,self.errors)
 
     def test_bundle(self):
         import base64

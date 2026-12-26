@@ -1,4 +1,5 @@
 import unittest
+import test_sync_import as sync
 import test_mobile_finances as finance
 
 class Actions(unittest.TestCase):
@@ -136,3 +137,52 @@ class Actions(unittest.TestCase):
         self.assertEqual(lessons[-1]['date'],'2026-12-30')
         self.assertEqual(lessons[3]['status'],'canceled')
         self.assertEqual(sum(l.get('paymentAmount',0) for l in lessons),5600)
+
+    def test_undo_garden_and_english_together(self):
+        p=self.phone()
+        before=p.evaluate("structuredClone(state)")
+        p.click('[data-status=holiday]')
+        self.assertTrue(p.is_visible('#noticeBar'))
+        p.click('#noticeBar button:first-of-type')
+        for key in ('english','exceptions','subscriptions'):
+            self.assertEqual(self.stored(p)[key],before[key])
+        self.assertFalse(p.is_visible('#undoLast'))
+        self.assertFalse(self.errors,self.errors)
+
+    def test_analytics_month_jump_and_year(self):
+        p=self.phone()
+        p.set_viewport_size(dict(width=320,height=640))
+        p.click('#mobNav-analytics')
+        p.click('[data-metric=known]')
+        self.assertIn('Английский',p.inner_text('#chargeDetails'))
+        self.assertIn('%',p.inner_text('[data-change]'))
+        self.assertEqual(finance.MobileFinances.money(self,p,'garden-average'),'1440₽')
+        p.get_by_label('Период',exact=True).select_option('year')
+        self.assertEqual(finance.MobileFinances.money(self,p,'year-english'),'5600₽')
+        self.assertEqual(finance.MobileFinances.money(self,p,'year-garden'),'28800₽')
+        p.locator('details:has(> [data-month-open="2026-11-01"]) > summary').click()
+        p.click('[data-month-open="2026-11-01"]')
+        self.assertEqual(finance.MobileFinances.money(self,p,'known'),'28800₽')
+        self.assertIn('Сад №1',p.inner_text('#chargeDetails'))
+        self.assertEqual(p.locator('main').evaluate('m=>m.scrollWidth'),320)
+        self.assertFalse(self.errors,self.errors)
+
+    def test_no_percentage_without_previous_month_and_no_visits(self):
+        p=self.open(sync.STUB,cloud=False,mobile=True,clock_time='2026-10-01T10:00:00+03:00')
+        p.click('#mobNav-analytics')
+        self.assertIn('без изменений',p.inner_text('[data-change]'))
+        self.assertEqual(p.inner_text('[data-metric=garden-average]'),'—')
+        self.assertNotIn('NaN',p.inner_text('#analyticsContainer'))
+
+    def test_sync_state_and_undo_guard(self):
+        p=self.phone()
+        p.click('[data-status=holiday]')
+        p.evaluate('''() => {
+          localStorage.setItem(STORAGE_KEY,JSON.stringify({...state, updatedAt:123}));
+          cloudConfig={apiKey:"test",binId:"test-bin-not-real"};
+          updateCloudBadge("Ожидание",true);
+        }''')
+        self.assertEqual(p.get_attribute('#cloudSyncBadge','data-sync'),'pending')
+        p.click('#noticeBar button:first-of-type')
+        self.assertEqual(self.stored(p)['updatedAt'],123)
+        self.assertIn('другой вкладке',p.inner_text('#noticeBar'))

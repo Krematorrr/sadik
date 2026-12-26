@@ -119,7 +119,13 @@ async function schedulePhoto(id, file) {
     return await new Promise((resolve, reject) => {
       const transaction = db.transaction('photos', file === undefined ? 'readonly' : 'readwrite');
       const photos = transaction.objectStore('photos');
-      const request = file === undefined ? photos.get(id) : file === null ? photos.delete(id) : photos.put(file, id);
+      if (Array.isArray(id) && file === null) {
+        id.forEach(key=>photos.delete(key));
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        return;
+      }
+      const request = id === undefined ? photos.getAllKeys() : file === undefined ? photos.get(id) : file === null ? photos.delete(id) : photos.put(file, id);
       transaction.oncomplete = () => resolve(request.result);
       transaction.onabort = () => reject(transaction.error);
     });
@@ -129,7 +135,7 @@ async function schedulePhoto(id, file) {
 }
 
 function scheduleEventMarkup(event) {
-  return '<li class="py-0.5">' +
+  return (specialEvent(event) ? '<li class="special-event"><span aria-label="Особое событие">★ </span>' : '<li class="py-0.5">') +
     (event.time ? '<span class="mr-2 font-semibold">' + event.time + '</span>' : '') +
     (event.cancelled ? '<s>' + escapeHtml(event.title) + '</s> <span class="text-rose-600 dark:text-rose-300">Отменено</span>' :
       escapeHtml(event.title)) +
@@ -161,6 +167,10 @@ function renderWeekSchedule() {
   const friday = scheduleShift(monday, 4);
   const week = state.weekSchedules?.find(entry => entry.weekStart === monday);
   weekScheduleField('Dates').textContent = formatShortDate(monday) + ' – ' + formatHumanDate(friday);
+  weekScheduleField('Jump').value = monday;
+  weekScheduleField('Export').hidden = !week;
+  weekScheduleField('Export').textContent = week?.photoId ? 'Скачать .uley' : 'Скачать JSON';
+  showUpcomingEvent();
   weekScheduleField('Edit').hidden = !week;
   weekScheduleField('Current').hidden = isCurrent;
   weekScheduleField('Summary').innerHTML = week
@@ -399,12 +409,19 @@ async function saveWeekSchedule(event) {
   let committed = false;
   try {
     const week = readScheduleDraft();
+    const original = state.weekSchedules?.find(item => item.weekStart === week.weekStart);
+    const snapshot = JSON.stringify(original);
+    if (original && !weekScheduleField('Start').readOnly &&
+        !await askUser('Неделя с '+formatHumanDate(week.weekStart)+' уже есть. Заменить её расписание? '+
+          (schedulePhotoFile ? 'Будет сохранено новое фото.' : 'Прежнее фото сохранится.'),'Заменить неделю')) return;
     if (schedulePhotoFile) {
       newPhotoId = crypto.randomUUID();
       await schedulePhoto(newPhotoId, schedulePhotoFile);
       week.photoId = newPhotoId;
     }
     const prior = state.weekSchedules?.find(item => item.weekStart === week.weekStart);
+    if (snapshot !== JSON.stringify(prior) || localStorage.getItem(STORAGE_KEY) !== lastLocalRaw)
+      throw new Error('Данные изменились. Обновите страницу и проверьте неделю.');
     week.photoId ||= prior?.photoId || null;
     const weeks = (state.weekSchedules || []).filter(item => item.weekStart !== week.weekStart);
     displayedScheduleWeek = week.weekStart === scheduleMonday(state.simulatedToday) ? '' : week.weekStart;
@@ -490,7 +507,7 @@ weekScheduleField('Draft').addEventListener('submit', saveWeekSchedule);
 // Links and files contain a draft only. Never accept service settings or photo IDs.
 function receiveScheduleDraft(raw) {
   const clean = normalizeScheduleWeek({ weekStart:raw.weekStart, theme:raw.theme, events:raw.events }, true);
-  if (!clean.weekStart || !clean.events.length) throw new Error('Empty draft');
+  if (!clean.weekStart) throw new Error('Empty draft');
   if (!weekScheduleField('Dialog').open) openScheduleEditor(null);
   fillScheduleDraft(clean);
   scheduleStatus('Черновик получен. Проверьте расписание перед сохранением.');
@@ -542,14 +559,96 @@ function receiveScheduleLink() {
   const encoded = location.hash.slice(prefix.length);
   history.replaceState(history.state, '', location.pathname + location.search);
   if (scheduleBusy || document.querySelector('dialog[open]')) {
-    alert('Закройте открытое окно и повторно откройте ссылку.');
+    notifyUser('Закройте открытое окно и повторно откройте ссылку.');
     return;
   }
   try {
     if (encoded.length > 100000) throw new Error();
     const bytes = Uint8Array.from(atob(encoded.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
     receiveScheduleDraft(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));
-  } catch { alert('Не удалось открыть расписание. Попробуйте импорт файла недели.'); }
+  } catch { notifyUser('Не удалось открыть расписание. Попробуйте импорт файла недели.'); }
 }
 window.addEventListener('load', receiveScheduleLink);
 window.addEventListener('hashchange', receiveScheduleLink);
+
+function specialEvent(event) {
+  return !event.cancelled && (event.kind === 'trip' || /праздник|утренник|экскурси|мастер[ –-]?класс|ярмарк|спектакл|концерт/i.test(event.title));
+}
+
+function showWeek(date) {
+  if (!scheduleISO(date) || date<'1900-01-01' || date>'9999-12-24') return;
+  displayedScheduleWeek = scheduleMonday(date);
+  renderWeekSchedule();
+  const panel = document.getElementById('weekSchedule');
+  panel.classList.add('mobile-open');
+  document.getElementById('mobileScheduleToggle').setAttribute('aria-expanded','true');
+  panel.scrollIntoView({block:'start'});
+}
+
+function showUpcomingEvent() {
+  const now = new Date();
+  const time = simulatedDateOverride ? '' : now.toTimeString().slice(0,5);
+  const event = (state.weekSchedules || []).flatMap(w=>w.events)
+    .filter(e=>!e.cancelled && ![0,6].includes(new Date(e.date).getUTCDay()) &&
+      (e.date > state.simulatedToday || (e.date === state.simulatedToday && (!e.time || e.time >= time))) &&
+      !(e.kind==='english' && ['holiday','missed'].includes(state.exceptions[e.date])))
+    .sort((a,b)=>a.date.localeCompare(b.date) || (a.time||'99:99').localeCompare(b.time||'99:99'))[0];
+  const button = weekScheduleField('Upcoming');
+  button.hidden = !event;
+  if (!event) return;
+  button.textContent = (specialEvent(event)?'★ ':'') + (event.date===state.simulatedToday?'Сегодня':formatShortDate(event.date)) +
+    (event.time?' · '+event.time:'')+' · '+event.title+' ›';
+  button.setAttribute('aria-label','Ближайшее мероприятие. '+button.textContent);
+  button.onclick = ()=>showWeek(event.date);
+}
+
+weekScheduleField('Jump').onchange = event => showWeek(event.target.value);
+weekScheduleField('Export').onclick = async () => {
+  const week = state.weekSchedules?.find(w=>w.weekStart===selectedScheduleWeek());
+  if (!week) return;
+  const {photoId,...data} = week;
+  const name = 'uley-'+data.weekStart;
+  try {
+    const photo = photoId && await schedulePhoto(photoId);
+    if (!photo) {
+      if (photoId && !await askUser('Фото недоступно на этом устройстве. Скачать только расписание в JSON?', 'Скачать JSON')) return;
+      return downloadJson(JSON.stringify(data),name+'.json');
+    }
+    if (photo.size > 9*1024*1024) throw new Error('Фото слишком большое для .uley. Лимит файла 12 МБ.');
+    const url = await new Promise((resolve,reject)=>{
+      const reader = new FileReader();
+      reader.onload = ()=>resolve(reader.result);
+      reader.onerror = ()=>reject(reader.error);
+      reader.readAsDataURL(photo);
+    });
+    const bundle = {...data,format:'uley-week-v1',photo:url};
+    const text = JSON.stringify(bundle);
+    if (new Blob([text]).size>12*1024*1024) throw new Error('Файл больше 12 МБ.');
+    await unpackSchedulePhoto(bundle);
+    downloadJson(text,name+'.uley');
+  } catch (error) {
+    notifyUser(error.message || 'Не удалось экспортировать снимок. Поддерживаются JPEG, PNG и WebP.');
+  }
+};
+
+function protectedPhotos() {
+  const keep = new Set();
+  for (const data of [state, undoSnapshot, JSON.parse(localStorage.getItem(STORAGE_KEY)),
+    JSON.parse(localStorage.getItem(REPLACEMENT_BACKUP_KEY))]) {
+    for (const week of data?.weekSchedules || []) if (week.photoId) keep.add(week.photoId);
+  }
+  return keep;
+}
+
+document.getElementById('cleanupPhotos').onclick = async () => {
+  try {
+    const keep = protectedPhotos();
+    const keys = (await schedulePhoto()).filter(k=>typeof k==='string' && /^[a-f0-9-]{36}$/.test(k) && !keep.has(k));
+    if (!keys.length) return notifyUser('Лишних фотографий нет');
+    if (!await askUser('Удалить неиспользуемые фото на этом устройстве ('+keys.length+')? Старые скачанные JSON-копии могут ссылаться на эти снимки. Удаление необратимо.', 'Удалить фото')) return;
+    const protectedNow = protectedPhotos();
+    const unused = keys.filter(id=>!protectedNow.has(id));
+    await schedulePhoto(unused, null);
+    notifyUser('Удалено фотографий: '+unused.length);
+  } catch { notifyUser('Не удалось проверить хранилище фотографий.'); }
+};

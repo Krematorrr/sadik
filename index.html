@@ -94,6 +94,38 @@
       #settingsSection #simulatedTodayInput + button { min-height:44px }
     }
     @media(prefers-reduced-motion:reduce) { .tab-animated { animation:none!important } .day-card { transition:none!important } }
+    :root { --ui-ink:#312e81; --ui-fill:#eef2ff; --ui-edge:#c7d2fe; color-scheme:light }
+    :root.dark { --ui-ink:#e0e7ff; --ui-fill:#232e50; --ui-edge:#475686; color-scheme:dark }
+    .action, #weekScheduleUpcoming { border-radius:12px; color:var(--ui-ink); background:var(--ui-fill); border:1px solid var(--ui-edge); font-weight:650; padding:10px 12px; font-size:13px; min-height:44px; max-width:100% }
+    #weekScheduleUpcoming { width:100%; text-align:left; overflow-wrap:anywhere }
+    .special-event { padding:6px 8px; margin:4px 0; border-radius:8px; background:#f59e0b1c; border-left:3px solid #e79914; overflow-wrap:anywhere }
+    #weekSchedule nav { flex-wrap:wrap }
+    #weekScheduleJump { position:absolute; inset:0; opacity:0; width:100%; height:100%; cursor:pointer }
+    #weekScheduleJump::-webkit-calendar-picker-indicator { position:absolute; inset:0; width:100%; height:100%; margin:0 }
+    .week-jump { position:relative; display:flex; gap:6px; align-items:center; min-height:44px; font-weight:650; color:var(--ui-ink) }
+    .week-jump:focus-within, :focus-visible { outline:2px solid #818cf8; outline-offset:2px }
+    #noticeBar { z-index:9999; position:fixed; bottom:calc(80px + env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); width:max-content; max-width:94vw; border-radius:16px; background:#172554; color:white; box-shadow:0 6px 24px #0003; font-size:13px; padding:6px 12px; pointer-events:none; overflow-wrap:anywhere }
+    #noticeBar:not([hidden]) { display:flex; gap:10px; align-items:center }
+    #noticeBar button { pointer-events:auto; color:#fef3c7; font-weight:700; min-height:40px }
+    dialog #noticeBar { position:sticky; transform:none; bottom:4px; left:0; max-width:100% }
+    #cloudSyncBadge[data-sync=pending] { color:#854d0e; background:#fef3c7; border-color:#eab308 }
+    .dark #cloudSyncBadge[data-sync=pending] { color:#fde68a; background:#422d12; border-color:#854d0e }
+    #cloudSyncBadge[data-sync=off] { background:var(--ui-fill); color:var(--ui-ink); border-color:var(--ui-edge) }
+    #analyticsContainer [aria-controls=chargeDetails] { cursor:pointer }
+    #analyticsContainer [aria-controls=chargeDetails][aria-expanded=true] { outline:2px solid #818cf8 }
+    #analyticsContainer [aria-controls=chargeDetails] > div:first-child:after { content:' ›' }
+    #analyticsContainer summary { padding-block:7px }
+    #analyticsContainer :is(button,select) { min-height:44px; min-width:44px; border-radius:12px }
+    #analyticsContainer :is(p,span) { overflow-wrap:anywhere; min-width:0 }
+    dialog { border-radius:22px; max-height:92dvh; overflow:auto }
+    dialog::backdrop { background:#02061799 }
+    dialog button { min-height:40px; border-radius:12px }
+    @media(prefers-reduced-motion:no-preference) {
+      @keyframes uiEnter { from { opacity:0; translate:0 5px } to { opacity:1; translate:0 0 } }
+      dialog[open], #noticeBar:not([hidden]), #chargeDetails:not([hidden]), .day-actions, .lesson-editor:not([hidden]) { animation:uiEnter .16s ease-out }
+      button { transition:background-color .15s,box-shadow .15s }
+      button:active { filter:brightness(.95) }
+    }
   </style>
 </head>
 
@@ -193,6 +225,7 @@
               <dl id="todaySummary" class="mt-2 grid gap-2 text-sm sm:grid-cols-2"></dl>
             </section>
 
+            <button type="button" id="weekScheduleUpcoming" aria-label="Ближайшее мероприятие" hidden></button>
             <section id="weekSchedule" class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:p-4" aria-labelledby="weekScheduleHeading">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 id="weekScheduleHeading" class="font-bold">Расписание недели</h2>
@@ -203,7 +236,7 @@
               </div>
               <nav class="mt-2 flex items-center gap-2 text-sm" aria-label="Недели расписания">
                 <button type="button" id="weekSchedulePrev" class="rounded-lg px-2 py-1" aria-label="Предыдущая неделя">‹</button>
-                <span id="weekScheduleDates" class="font-medium"></span>
+                <label class="week-jump"><span id="weekScheduleDates"></span> ▾<input aria-label="Выбрать дату недели" id="weekScheduleJump" type="date"></label>
                 <button type="button" id="weekScheduleNext" class="rounded-lg px-2 py-1" aria-label="Следующая неделя">›</button>
               </nav>
               <div class="mt-1 flex flex-wrap items-center gap-2 text-xs">
@@ -212,6 +245,7 @@
               </div>
               <div id="weekScheduleSummary" class="mt-2 space-y-2 text-sm"></div>
               <button type="button" id="weekSchedulePhoto" class="mt-2 rounded-lg border border-slate-300 px-3 py-2 text-sm font-bold dark:border-slate-700" aria-haspopup="dialog" aria-controls="weekSchedulePhotoDialog" hidden>Открыть исходное фото</button>
+              <button id="weekScheduleExport" type="button" class="action mt-2" hidden>Скачать .uley</button>
               <div id="weekScheduleDays" class="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-3"></div>
             </section>
 
@@ -404,6 +438,10 @@
                   <h3 class="font-black text-slate-900 dark:text-white flex items-center gap-2 text-base">
                     <span>🛠</span> Управление данными
                   </h3>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <button id="undoLast" onclick="undoLastChange()" class="action" hidden>Отменить последнее изменение</button>
+                    <button id="cleanupPhotos" class="action">Очистить лишние фото</button>
+                  </div>
                   <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Симуляция текущей даты, резервные копии и текстовые сводки.</p>
                 </div>
 
@@ -553,6 +591,13 @@
     </div>
   </div>
 
+  <div hidden id="noticeBar" role="status" aria-live="polite"><span></span><button onclick="undoLastChange()" hidden>Отменить</button><button aria-label="Скрыть сообщение" onclick="this.parentElement.hidden=true">✕</button></div>
+  <dialog id="decisionDialog" aria-labelledby="decisionMessage" class="m-auto w-[calc(100%-2rem)] max-w-sm bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 shadow-xl">
+    <form method="dialog">
+      <p id="decisionMessage" class="mb-4 text-sm"></p>
+      <div class="flex gap-2"><button class="action flex-1" value="no" autofocus>Отмена</button><button class="flex-1 p-2 text-sm bg-indigo-600 text-white font-bold" value="yes">Продолжить</button></div>
+    </form>
+  </dialog>
   <dialog id="managePayment" aria-labelledby="manageTitle" class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-3xl bg-white text-slate-900 dark:bg-slate-900 dark:text-white p-5 backdrop:bg-slate-950/60 shadow-xl">
     <h3 id="manageTitle" class="font-bold text-lg"></h3>
     <p class="text-sm mt-2 mb-5"></p>
@@ -782,7 +827,7 @@
 
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-app-compat.js" defer></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.0/firebase-messaging-compat.js" defer></script>
-  <script src="./week-schedule.js?v=7" defer></script>
-  <script src="./app.js?v=19" defer></script>
+  <script src="./week-schedule.js?v=8" defer></script>
+  <script src="./app.js?v=20" defer></script>
 </body>
 </html>

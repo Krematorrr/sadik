@@ -66,7 +66,7 @@ function choosePaymentDate(title, apply, hint = 'Укажите день, ког
     if (!form.reportValidity() || !scheduleISO(date) || date > toISODate(new Date())) return;
     if (snapshot !== JSON.stringify([state.subscriptions, state.english, state.startDate, state.exceptions])) {
       dialog.close();
-      alert('Данные изменились. Откройте оплату ещё раз.');
+      notifyUser('Данные изменились. Откройте оплату ещё раз.');
       return;
     }
     dialog.close();
@@ -269,7 +269,7 @@ function updatePushBadge() {
 
 async function requestSystemPushPermission() {
   if (!('Notification' in window)) {
-    alert('Ваше устройство или браузер не поддерживает системные уведомления.');
+    notifyUser('Ваше устройство или браузер не поддерживает системные уведомления.');
     return;
   }
   const perm = await Notification.requestPermission();
@@ -291,10 +291,10 @@ async function requestSystemPushPermission() {
       }
       triggerSystemPush('Детский клуб «Улей»', '✅ Push-уведомления успешно подключены!');
     } catch (e) {
-      alert('Ошибка получения Push-токена: ' + e.message);
+      notifyUser('Ошибка получения Push-токена: ' + e.message);
     }
   } else {
-    alert('Разрешение не получено.');
+    notifyUser('Разрешение не получено.');
   }
 }
 
@@ -319,7 +319,7 @@ async function triggerSystemPush(title, body) {
 }
 
 function sendTestSystemPush() {
-  if (Notification.permission !== 'granted') {
+  if (!('Notification' in window) || Notification.permission !== 'granted') {
     requestSystemPushPermission();
     return;
   }
@@ -519,11 +519,60 @@ function loadCloudConfig() {
   return { ...HARDCODED_CLOUD };
 }
 
+// Local, one-step undo. Remote replacements and imports invalidate the snapshot.
+let undoSnapshot = null;
+let committedSnapshot = structuredClone(state);
+let noticeTimer;
+function askUser(message, action) {
+  const dialog = document.getElementById('decisionDialog');
+  if (dialog.open) return Promise.resolve(false);
+  dialog.querySelector('p').textContent = message;
+  dialog.querySelector('[value=yes]').textContent = action;
+  dialog.returnValue = '';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue === 'yes'),{once:true});
+    dialog.showModal();
+  });
+}
+function notifyUser(message, undo = false) {
+  const bar = document.getElementById('noticeBar');
+  const modal = !undo && [...document.querySelectorAll('dialog[open]')].at(-1);
+  (modal || document.body).append(bar);
+  bar.querySelector('span').textContent = message;
+  bar.querySelector('button').hidden = !undo;
+  bar.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(()=>bar.hidden=true,undo ? 4800 : 7500);
+}
+function resetUndo() {
+  undoSnapshot = null;
+  document.getElementById('undoLast').hidden = true;
+  document.getElementById('noticeBar').hidden = true;
+}
+function undoLastChange() {
+  if (!undoSnapshot) return;
+  if (lastLocalRaw !== localStorage.getItem(STORAGE_KEY)) {
+    resetUndo();
+    return notifyUser('Данные изменены в другой вкладке. Обновите страницу.');
+  }
+  const restored = structuredClone(undoSnapshot);
+  restored.simulatedToday = state.simulatedToday;
+  restored.telegram = state.telegram;
+  if (saveState(restored, false)) {
+    resetUndo();
+    notifyUser('Последнее изменение отменено');
+  }
+}
+
 function persistLocal(nextState, nextMeta = syncMeta) {
   const raw = JSON.stringify({ ...nextState, __localSync: nextMeta });
   localStorage.setItem(STORAGE_KEY, raw);
   lastLocalRaw = raw;
   hasLocalState = true;
+  if (state !== nextState) {
+    committedSnapshot = structuredClone(nextState);
+    resetUndo();
+  }
   state = nextState;
   syncMeta = nextMeta;
 }
@@ -537,13 +586,17 @@ function replaceLocal(nextState, nextMeta) {
 
 let cloudPushTimeout = null;
 
-function saveState(nextState = state) {
+function saveState(nextState = state, allowUndo = true) {
+  const previous = committedSnapshot;
+  const content = ({updatedAt, simulatedToday, telegram, ...rest}) => JSON.stringify(rest);
   ensureDataIntegrity(nextState);
   try {
     persistLocal({ ...nextState, updatedAt: Date.now() });
   } catch (error) {
+    state = structuredClone(previous);
+    render();
     updateCloudBadge('⚠ Не сохранено', false);
-    alert('Изменения не сохранены на устройстве. Проверьте свободное место в браузере.');
+    notifyUser('Изменения не сохранены на устройстве. Проверьте свободное место в браузере.');
     return false;
   }
   if (cloudConfig.apiKey && cloudConfig.binId) {
@@ -554,6 +607,11 @@ function saveState(nextState = state) {
     }
   }
   render();
+  if (allowUndo && content(previous) !== content(state)) {
+    undoSnapshot = previous;
+    document.getElementById('undoLast').hidden = false;
+    notifyUser('Сохранено на устройстве', true);
+  }
   return true;
 }
 
@@ -844,7 +902,7 @@ function managePayment(title, rows, remove, edit) {
   const snapshot = JSON.stringify([state.subscriptions,state.english]);
   const act = callback => {
     dialog.close();
-    if (snapshot !== JSON.stringify([state.subscriptions,state.english])) return alert('Данные изменились. Откройте оплату заново.');
+    if (snapshot !== JSON.stringify([state.subscriptions,state.english])) return notifyUser('Данные изменились. Откройте оплату заново.');
     callback();
   };
   document.getElementById('paymentEdit').onclick = () => act(() => {
@@ -1126,7 +1184,7 @@ function missingPaymentDate(sub) {
 
 function requirePaymentDates(sub) {
   if (!missingPaymentDate(sub)) return true;
-  alert('Сначала укажите дату старой оплаты в разделе «Аналитика» → «Без даты». Так сохранится исходная сумма.');
+  notifyUser('Сначала укажите дату старой оплаты в разделе «Аналитика» → «Без даты». Так сохранится исходная сумма.');
   render();
   return false;
 }
@@ -1141,7 +1199,7 @@ function updateEngSubPrice(subId, val) {
 
 function deleteEngSubscription(subId, idx) {
   if (state.english.subscriptions.length <= 1) {
-    alert('Нельзя удалить единственный абонемент английского.');
+    notifyUser('Нельзя удалить единственный абонемент английского.');
     return;
   }
   if (confirm(`Удалить Абонемент английского #${idx}?`)) {
@@ -1183,7 +1241,7 @@ function addExtraExpense() {
   const amount = Number(document.getElementById('newExpAmount').value);
 
   if (!Number.isFinite(amount) || amount <= 0) {
-    alert('Пожалуйста, введите сумму больше нуля.');
+    notifyUser('Пожалуйста, введите сумму больше нуля.');
     return;
   }
 
@@ -1225,7 +1283,7 @@ function saveEditedExpense() {
   if (exp) {
     const amount = Number(document.getElementById('editExpAmount').value);
     if (!Number.isFinite(amount) || amount <= 0) {
-      alert('Пожалуйста, введите сумму больше нуля.');
+      notifyUser('Пожалуйста, введите сумму больше нуля.');
       return;
     }
     exp.date = document.getElementById('editExpDate').value || state.simulatedToday;
@@ -1305,7 +1363,7 @@ function financeModel(subStats, engStats, dayMap) {
     let used = 0;
     while ((date = scheduleShift(date,1)) < horizon) {
       const day = new Date(date).getUTCDay(), ex = state.exceptions[date];
-      if (ex === 'holiday') continue;
+      if (ex === 'holiday' || ex === 'missed') continue;
       if (isGarden ? (!day || (day===6 && ex!=='saturday') || ex==='missed') : (day!==2 && day!==4)) continue;
       if (used++ % count === 0) plan.push({date, amount:price, estimate:true,
         title:isGarden?'Продление сада':'Продление английского'});
@@ -1331,11 +1389,11 @@ function financeModel(subStats, engStats, dayMap) {
 }
 
 function changePaymentDate(row, date) {
-  if (!scheduleISO(date) || date > toISODate(new Date())) return alert('Выберите дату не позднее сегодняшней.');
+  if (!scheduleISO(date) || date > toISODate(new Date())) return notifyUser('Выберите дату не позднее сегодняшней.');
   const next = structuredClone(state);
   const record = row.kind==='garden' ? next.subscriptions.find(s=>s.id===row.id)
     : next.english.subscriptions.find(s=>s.id===row.id)?.lessons.find(l=>l.id===row.lesson);
-  if (!record?.isPaid || (record.paidOn || '')!==row.date) return alert('Запись изменилась. Откройте её заново.');
+  if (!record?.isPaid || (record.paidOn || '')!==row.date) return notifyUser('Запись изменилась. Откройте её заново.');
   if (date===row.date || !confirm('Записать оплату «'+row.title+'» за '+formatHumanDate(date)+'?')) return;
   record.paidOn = date;
   record.paymentAmount = row.amount;
@@ -1367,6 +1425,7 @@ function renderAnalytics(subStats, engStats, dayMap) {
   const pending = plan.filter(r=>r.date && r.date<=today && !r.estimate);
   const step = analPeriodType==='year'?'changeAnalyticYear':'changeAnalyticMonth';
   const options = (values,selected)=>values.map(([k,v])=>`<option value="${k}" ${selected===k?'selected':''}>${v}</option>`).join('');
+  const plannedRows = plan.filter(r=>r.date>today && (analPeriodType==='all' || (r.date<=m.end && r.date>=m.start)) && !r.estimate);
   const summary = `<div class="flex flex-wrap gap-2 text-sm">
     <select aria-label="Направление" onchange="changeAnalyticFilter(this.value)" class="${button}">${options([['all','Всё'],['garden','Сад'],['english','Английский']],analFilter)}</select>
     <select aria-label="Период" onchange="changeAnalyticPeriodType(this.value)" class="${button}">${options([['month','Месяц'],['year','Год'],['all','Всё время']],analPeriodType)}</select></div>
@@ -1375,17 +1434,19 @@ function renderAnalytics(subStats, engStats, dayMap) {
     ${card('known','Оплачено',money(paid),'По известным датам','bg-indigo-100 text-indigo-950 dark:bg-indigo-950 dark:text-indigo-100')}
     ${card('services','Получено услуг',money(sum(consumed)),'По посещениям','bg-teal-100 text-teal-950 dark:bg-teal-950 dark:text-teal-100')}
     ${card('credit','Предоплата',future?'—':money(credit),future?'Период впереди':'На '+formatHumanDate(cutoff)+(undated.length && cutoff<today?' · без старых оплат':''),'bg-slate-200 text-slate-900 dark:bg-slate-800 dark:text-slate-100')}
-    ${card('planned','Предстоит',money(sum(plan.filter(r=>r.date>today && (analPeriodType==='all' || (r.date<=m.end && r.date>=m.start)) && !r.estimate))),'Без прогноза продлений','bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100')}
+    ${card('planned','Предстоит',money(sum(plannedRows)),'Без прогноза продлений','bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100')}
     </div>`;
 
   function direction(kind,title) {
     const isGarden = kind==='garden';
     const visits = by(consumed,kind);
+    const actual = isGarden ? visits.concat(by(consumed,'hourly')) : visits;
     const packs = by(balances,kind);
     const active = packs.find(p=>p.start<=cutoff && cutoff<=p.end);
     const applicable = packs.filter(p=>p===active || p.credit>0 || p.visits.some(within));
-    return fold(title+' · '+money(sum(visits)+(isGarden?sum(by(consumed,'hourly')):0)),row(isGarden?'Оплата абонементов':'Оплачено',money(sum(by(history,kind))),kind+'-paid')+
+    return fold(title+' · '+money(sum(actual)),row(isGarden?'Оплата абонементов':'Оплачено',money(sum(by(history,kind))),kind+'-paid')+
       row(isGarden?'Дни сада':'Проведено уроков',visits.length,kind+'-visits')+
+      row(isGarden?'В среднем за день':'В среднем за урок',actual.length?money(sum(actual)/actual.length):'—',kind+'-average')+
       (isGarden ? row('Пропуски',days.filter(d=>d.status==='missed').length,'missed')+
       row('Почасовые субботы',by(consumed,'hourly').length,'hourly-visits')+
       row('За субботы',money(sum(by(history,'hourly'))),'saturday-paid')+
@@ -1405,12 +1466,35 @@ function renderAnalytics(subStats, engStats, dayMap) {
   const names = ['Платежи','Услуги','Из платежей · допрасходы'];
   const colors = ['#818cf8','#14b8a6','#f59e0b'];
   const diff = roundMoney(trend.at(-1).values[0]-trend.at(-2).values[0]);
+  const previous = trend.at(-2).values[0];
+  const percent = previous ? (diff>0?'+':'') + (diff/previous*100).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%' :
+    diff ? 'нет базы для сравнения' : 'без изменений';
+  const year = analPeriodType === 'all' ? Number(today.slice(0,4)) : analYear;
+  const yearRows = m.dated.filter(r=>r.date.startsWith(year+'-'));
+  const annual = fold('Платежи за '+year+' год · '+money(sum(yearRows)),
+    (m.garden ? row('Сад и субботы',money(sum(yearRows.filter(r=>['garden','hourly'].includes(r.kind)))),'year-garden') : '')+
+    (m.english ? row('Английский за год',money(sum(by(yearRows,'english'))),'year-english') : '')+
+    (m.garden ? row('Дополнительные расходы',money(sum(by(yearRows,'extra'))),'year-extra') : '')+
+    '<p class="'+muted+'">По датам оплаты с учётом выбранного направления. Платежи без даты не включены.</p>',
+    analPeriodType==='year');
+  const chargeList = (rows) => rows.length ? rows.map(r => {
+    const name = r.title || (r.kind==='garden' ? 'Сад' : 'Английский');
+    const detail = r.detail ? ' · '+r.detail : '';
+    return row(esc((r.date ? formatHumanDate(r.date)+' · ' : '')+name+detail),money(r.amount));
+  }).join('') : 'Нет записей';
+  const breakdown = {
+    known:history, services:consumed,
+    credit:future?[]:balances.filter(p=>p.credit>0).map(p=>({title:p.title, amount:p.credit})),
+    planned:plannedRows
+  };
   const chart = `<section class="${panel}"><div class="flex flex-wrap items-center justify-between gap-2"><h2 class="font-bold">Динамика</h2><select aria-label="Длина графика" class="${button} text-sm" onchange="trendMonths=Number(this.value);render()">${options([3,6,12].map(i=>[i,i+' мес.']),trendMonths)}</select></div>
     ${row('В среднем за месяц',money(trend.reduce((n,r)=>n+r.values[0],0)/trendMonths),'average')}
     ${row('К предыдущему месяцу',(diff>0?'+':'')+money(diff),'difference')}
+    <p class="text-right text-sm font-bold" data-change>${percent}</p>
+    ${trendEnd===monthStart(today,0)?'<p class="'+muted+'">Текущий месяц ещё идёт. Сравнение с полным предыдущим месяцем.</p>':''}
     <p class="${muted}">Платежи за календарные месяцы до ${formatHumanDate(future?today:cutoff)}. Включены месяцы без записей. Нажмите на месяц для детализации.</p>
     <div class="my-3 flex flex-wrap gap-2 ${muted}">${names.map((n,i)=>`<span><b style="color:${colors[i]}">●</b> ${n}</span>`).join('')}</div>
-    ${trend.map(t=>`<details class="py-1"><summary class="cursor-pointer text-xs"><span class="inline-flex w-[90%] items-center gap-2"><span>${t.date.slice(5,7)}.${t.date.slice(2,4)}</span><span class="flex-1">${t.values.map((n,i)=>`<span style="display:block;height:5px;border-radius:4px;margin:2px 0;background:${colors[i]};width:${Math.max(0,n)*100/peak}%"></span>`).join('')}</span><b>${money(t.values[0])}</b></span></summary>${names.map((n,i)=>row(n,money(t.values[i]))).join('')}</details>`).join('')}</section>`;
+    ${trend.map(t=>`<details class="py-1"><summary class="cursor-pointer text-xs"><span class="inline-flex w-[90%] items-center gap-2"><span>${t.date.slice(5,7)}.${t.date.slice(2,4)}</span><span class="flex-1">${t.values.map((n,i)=>`<span style="display:block;height:5px;border-radius:4px;margin:2px 0;background:${colors[i]};width:${Math.max(0,n)*100/peak}%"></span>`).join('')}</span><b>${money(t.values[0])}</b></span></summary>${names.map((n,i)=>row(n,money(t.values[i]))).join('')}<button class="action" data-month-open="${t.date}">Открыть ${label(t.date)}</button></details>`).join('')}</section>`;
   const allRows = [...history,...undated,...plan.filter(r=>r.planned)];
   const recordIndices = new Map(allRows.map((r,i)=>[r,i]));
   function entry(r) {
@@ -1425,7 +1509,9 @@ function renderAnalytics(subStats, engStats, dayMap) {
   const current = upcoming.filter(r=>r.date<next);
   const budget = `<section class="${panel}"><h2 class="font-bold">Бюджет на ${label(next)}</h2>
     ${row('Прогноз',money(sum(forecast)),'forecast')}
-    ${listing(forecast)}
+    ${forecast.length ? row('Уже запланировано',money(sum(forecast.filter(r=>!r.estimate))),'forecast-known')+
+      row('Ожидаемые продления',money(sum(forecast.filter(r=>r.estimate))),'forecast-renewals')+fold('Из чего складывается прогноз',listing(forecast)) :
+      '<p class="'+muted+'">По текущим данным платежей не ожидается.</p>'}
     ${row('До конца текущего месяца',money(sum(current)),'upcoming')}${listing(current)}
     ${row('Не оплачено по начатым абонементам',money(sum(pending)),'outstanding')}${listing(pending)}
     ${plan.some(r=>!r.date) ? fold('Без даты начала',listing(plan.filter(r=>!r.date))) : ''}
@@ -1489,13 +1575,42 @@ function renderAnalytics(subStats, engStats, dayMap) {
     otherPackages.map(s=>`<details class="border-t border-slate-400/40 text-sm">
       <summary class="cursor-pointer py-3">Английский №${s.index} · ${s.isFullyPaid?'Оплачен': 'К оплате '+money(s.remainingToPay)}</summary>
       ${packageActions(s,[],'other')}</details>`).join('')) : '';
-  el.innerHTML = summary+
+  el.innerHTML = summary+'<div id="chargeDetails" class="'+panel+'" hidden></div>'+annual+
     `<p class="${muted}">Услуги рассчитаны по цене пакета и посещениям с учётом почасовых суббот. Допрасходы входят только в платежи. Остатки рассчитаны по сохранённым данным.</p>`+
     (m.garden?direction('garden','Сад'):'')+(m.english?direction('english','Английский'):'')+
     fold('История операций',groupedEntries(history,'history') || 'Нет платежей за период')+
     fold('Без даты · <span data-metric="undated">'+money(sum(undated))+'</span>',
       `<p class="${muted}">Оценка по старым отметкам. Укажите дату, чтобы включить платёж в месяц.</p>`+groupedEntries(undated,'legacy'))+packageEditor+
     (analPeriodType==='all'?row('Всего с оплатами без даты',money(paid+sum(undated)),'all-paid'):'')+chart+budget;
+  for (const [key,rows] of Object.entries(breakdown)) {
+    const tile = el.querySelector('[data-metric="'+key+'"]').parentElement;
+    const title = tile.firstElementChild.textContent;
+    const detail = el.querySelector('#chargeDetails');
+    tile.tabIndex = 0;
+    tile.setAttribute('role','button');
+    tile.setAttribute('aria-expanded','false');
+    tile.setAttribute('aria-controls',detail.id);
+    tile.onclick = () => {
+      const close = tile.getAttribute('aria-expanded')==='true';
+      el.querySelectorAll('[aria-controls="chargeDetails"]').forEach(t=>t.setAttribute('aria-expanded','false'));
+      detail.hidden = close;
+      if (!close) {
+        tile.setAttribute('aria-expanded','true');
+        detail.innerHTML = '<div class="flex items-center justify-between"><h3 class="font-bold">'+esc(title)+'</h3><button class="action">Свернуть</button></div>'+chargeList(rows);
+        detail.querySelector('button').onclick = ()=>{tile.click();tile.focus();};
+        detail.scrollIntoView({block:'nearest'});
+      }
+    };
+    tile.onkeydown = e=>{if (['Enter',' '].includes(e.key)) {e.preventDefault();tile.click();}};
+  }
+  el.querySelectorAll('[data-month-open]').forEach(b=>b.onclick=()=>{
+    analYear = Number(b.dataset.monthOpen.slice(0,4));
+    analMonth = Number(b.dataset.monthOpen.slice(5,7))-1;
+    analPeriodType = 'month';
+    render();
+    el.querySelector('[data-metric="known"]').parentElement.click();
+    document.querySelector('main').scrollTop = 0;
+  });
   el.querySelectorAll('[data-package-date]').forEach(b=>b.onclick=()=>setEnglishPackageDate(engStats[b.dataset.packageDate].id,b.dataset.missing==='true'));
   el.querySelectorAll('[data-pay-lesson]').forEach(b=>b.onclick=()=>{
     const s = engStats[b.dataset.payLesson];
@@ -1682,7 +1797,7 @@ function saveSaturday(event) {
     const schedule = calculateSchedule(next);
     if (Object.keys(next.exceptions).some(date => next.exceptions[date] === 'saturday' &&
         date >= iso && !schedule.dayMap[date])) {
-      alert('Для всех выбранных суббот не хватает дней. Добавьте следующий период.');
+      notifyUser('Для всех выбранных суббот не хватает дней. Добавьте следующий период.');
       return;
     }
   } else if (mode === 'hourly') {
@@ -1851,7 +1966,7 @@ function addArchivePeriod(type, paidOn) {
 function deleteSubscription(subId, subIndex, event) {
   if (event) event.stopPropagation();
   if (state.subscriptions.length <= 1) {
-    alert('Нельзя удалить единственный период в расписании.');
+    notifyUser('Нельзя удалить единственный период в расписании.');
     return;
   }
   if (confirm(`Удалить Период #${subIndex} из расписания?`)) {
@@ -2215,11 +2330,13 @@ function updateCloudBadge(statusText, isOk = true) {
   const badge = document.getElementById('cloudSyncBadge');
   if (!badge) return;
   if (!cloudConfig.apiKey || !cloudConfig.binId) {
+    badge.dataset.sync = 'off';
     badge.textContent = '☁️ Не подкл.';
     badge.className = 'cursor-pointer px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full bg-slate-100 text-slate-600 border border-slate-300';
     return;
   }
   badge.textContent = statusText || '☁️ Синхр.';
+  badge.dataset.sync = /Ожидание|Импорт|Есть обновление|Не отправлено/.test(statusText || '') ? 'pending' : isOk ? 'ok' : 'error';
   badge.className = isOk
     ? 'cursor-pointer px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/50 hover:opacity-80 transition'
     : 'cursor-pointer px-2.5 py-1 text-[10px] sm:text-xs font-bold rounded-full bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-400 border border-rose-300 dark:border-rose-800/50 hover:opacity-80 transition';
@@ -2683,7 +2800,7 @@ async function sendTelegramText(text, silent = false) {
       if (data.ok) successCount++;
     } catch (e) {}
   }
-  if (!silent) alert(`✅ Сообщение отправлено получателям (${successCount} из ${chatIdList.length})!`);
+  if (!silent) notifyUser(`✅ Сообщение отправлено получателям (${successCount} из ${chatIdList.length})!`);
 }
 
 function sendTestTelegramMessage() {
@@ -3230,6 +3347,8 @@ function render() {
 
 // ПРАВИЛЬНЫЙ СТАРТ ПРИЛОЖЕНИЯ
 async function bootApp() {
+  setInterval(()=>{ if (!document.hidden) showUpcomingEvent(); },60000);
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) showUpcomingEvent(); });
   updateCloudBadge();
   updateRecoveryButton();
   updatePushBadge();
