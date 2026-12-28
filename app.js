@@ -2136,6 +2136,7 @@ function appendGardenPeriod(isPaid, paidOn) {
 function resetViewFilters() {
   highlightedSubIndex = null;
   state.hideWeekends = false;
+  state.hidePastWeeks = false;
   expandedMonthsOverride.clear();
   saveState();
 }
@@ -2953,13 +2954,31 @@ for (const [buttonId, panelId] of [['mobileTodayToggle', 'todayOverview'], ['mob
   });
 }
 
+const calendarSwitches = document.querySelectorAll('#calendarTools button[aria-expanded]');
+function showCalendarPanel(active) {
+  for (const button of calendarSwitches) {
+    button.setAttribute('aria-expanded', String(button === active));
+    document.getElementById(button.getAttribute('aria-controls')).hidden = button !== active;
+  }
+}
+for (const button of calendarSwitches) {
+  button.onclick = () => showCalendarPanel(button.getAttribute('aria-expanded') === 'true' ? null : button);
+}
+document.getElementById('calendarTools').addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const active = document.querySelector('#calendarTools button[aria-expanded=true]');
+  showCalendarPanel(null);
+  active?.focus();
+});
+
 function syncGardenCalendarLayout() {
+  const block = document.getElementById('calendarBlock');
   const calendar = document.getElementById('calendarContainer');
   const week = document.getElementById('weekSchedule');
   if (gardenMobileLayout.matches && prefs.calendarFirst) {
-    if (week.nextElementSibling !== calendar) week.after(calendar);
-  } else if (calendar.parentElement.lastElementChild !== calendar) {
-    calendar.parentElement.append(calendar);
+    if (week.nextElementSibling !== block) week.after(block);
+  } else if (block.parentElement.lastElementChild !== block) {
+    block.parentElement.append(block);
   }
   const current = state.simulatedToday.slice(0, 7);
   const months = [...calendar.children];
@@ -3209,15 +3228,9 @@ function render() {
   const visibleSubs = subStats.filter(s => !hiddenSubIndices.has(s.index));
   const firstVisibleStartDate = visibleSubs.length > 0 ? visibleSubs[0].startDate : state.startDate;
 
-  const archiveBtn = document.getElementById('hiddenArchiveBtn');
-  if (hiddenSubs.length > 0) {
-    archiveBtn.textContent = `📦 Скрытые (${hiddenSubs.length})`;
-    archiveBtn.classList.remove('hidden');
-  } else {
-    archiveBtn.classList.add('hidden');
-  }
-
-  document.getElementById('resetFiltersBtn').classList.toggle('hidden', !(highlightedSubIndex || state.hideWeekends || expandedMonthsOverride.size > 0));
+  document.getElementById('archiveCount').textContent = hiddenSubs.length;
+  document.getElementById('resetFiltersBtn').classList.toggle('hidden',
+    !(highlightedSubIndex || state.hideWeekends || state.hidePastWeeks || expandedMonthsOverride.size > 0));
 
   const subContainer = document.getElementById('subscriptionsContainer');
   subContainer.innerHTML = visibleSubs.map(sub => {
@@ -3261,15 +3274,6 @@ function render() {
       </div>
     `;
   }).join('');
-
-  if (hiddenSubs.length > 0) {
-    subContainer.innerHTML += `
-      <div onclick="openHiddenModal()" class="bg-slate-200/70 dark:bg-slate-900/60 hover:bg-slate-200 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-4 flex flex-col items-center justify-center text-center gap-1.5 cursor-pointer transition">
-        <span class="text-xs font-extrabold text-slate-700 dark:text-slate-300">📦 В архиве скрыто периодов: ${hiddenSubs.length}</span>
-        <span class="text-[11px] text-slate-500 dark:text-slate-400">Нажмите, чтобы раскрыть нужный период</span>
-      </div>
-    `;
-  }
 
   // Отрисовка Календаря
   const englishDateMap = {};
